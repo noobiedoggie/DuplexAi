@@ -1,0 +1,16 @@
+{
+  "name": "duplex-pool",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Shared API-key pool for the Duplex app",
+  "main": "server.js",
+  "engines": { "node": ">=22.5" },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "1.16.0"
+  }
+}
