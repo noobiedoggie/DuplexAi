@@ -64,7 +64,7 @@
   <main id="main">
     <header id="topbar">
       <button class="icon-btn" id="menuBtn" aria-label="Open chats"><svg><use href="#i-menu"/></svg></button>
-      <button id="modelPill" aria-label="Choose model"><span id="modelName">Choose a model</span><svg><use href="#i-chev"/></svg></button>
+      <button id="modelPill" aria-label="Choose model"><span id="modelLogo"></span><span id="modelName">Choose a model</span><svg><use href="#i-chev"/></svg></button>
       <button class="icon-btn" id="newChatTop" aria-label="New chat"><svg><use href="#i-new"/></svg></button>
     </header>
 
@@ -162,27 +162,10 @@
       <div class="card">
         <h3>Your API keys</h3>
         <div id="keyList"></div>
-        <div class="row gap">
-          <select id="keyProvider">
-            <option value="">Auto-detect</option>
-            <option value="openai">OpenAI</option>
-            <option value="anthropic">Anthropic</option>
-            <option value="gemini">Google Gemini</option>
-            <option value="openrouter">OpenRouter</option>
-            <option value="groq">Groq</option>
-            <option value="mistral">Mistral</option>
-            <option value="deepseek">DeepSeek</option>
-            <option value="xai">xAI</option>
-          </select>
-        </div>
         <input id="keyInput" type="password" placeholder="Paste your API key" autocomplete="off" spellcheck="false">
         <button class="btn-grad wide" id="keyAdd">Add key to the pool</button>
+        <div class="works-with"><span>Works with</span><img src="logos/openai.svg" alt="OpenAI" title="OpenAI"><img src="logos/claude.svg" alt="Anthropic" title="Anthropic"><img src="logos/gemini.svg" alt="Google Gemini" title="Google Gemini"><img src="logos/openrouter.svg" alt="OpenRouter" title="OpenRouter"><img src="logos/groq.svg" alt="Groq" title="Groq"><img src="logos/mistral.svg" alt="Mistral" title="Mistral"><img src="logos/deepseek.svg" alt="DeepSeek" title="DeepSeek"><img src="logos/grok.svg" alt="xAI" title="xAI"></div>
         <p class="hint">Keys are stored encrypted on the pool server and never sent to other members' phones; their requests are relayed through the server.</p>
-      </div>
-      <div class="card">
-        <h3>Pool server</h3>
-        <input id="serverUrl" placeholder="https://your-duplex-server.example" inputmode="url" spellcheck="false">
-        <p class="hint">The address of the WaveFlow pool server everyone in your group shares.</p>
       </div>
       <div class="card">
         <h3>On-device generation</h3>

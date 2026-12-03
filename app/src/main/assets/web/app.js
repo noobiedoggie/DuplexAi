@@ -71,32 +71,41 @@ const DB = (() => {
 
 // ---------------------------------------------------------------- pool server client
 const PROVIDERS = { openai: 'OpenAI', anthropic: 'Anthropic', gemini: 'Google Gemini', openrouter: 'OpenRouter', groq: 'Groq', mistral: 'Mistral', deepseek: 'DeepSeek', xai: 'xAI' };
+// The shared pool server, built into the app so nobody has to type an address.
+const POOL_URL = '';
+
 const Pool = {
   me: null,
   models: [],
-  url: () => (S.get('server', '') || '').trim().replace(/\/+$/, ''),
+  url: () => POOL_URL,
   async token() {
     let t = S.get('token');
     if (t) return t;
-    const r = await fetch(this.url() + '/v1/register', { method: 'POST' });
-    if (!r.ok) throw new Error('Could not reach the pool server.');
+    const r = await this.fetch('/v1/register', { method: 'POST' });
+    if (!r.ok) throw new Error('The WaveFlow server is unavailable right now. Try again in a moment.');
     t = (await r.json()).token;
     S.set('token', t);
     return t;
   },
   async call(path, opts = {}) {
-    if (!this.url()) throw new Error('Add the pool server address in Settings first.');
-    const r = await fetch(this.url() + path, {
+    if (!this.url()) throw new Error('The shared pool is not set up in this version of WaveFlow yet.');
+    const r = await this.fetch(path, {
       ...opts, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + await this.token() },
     });
     if (r.status === 401) S.set('token', null);
     if (!r.ok) {
       let m; try { m = (await r.json()).error; } catch { /* not json */ }
-      throw Object.assign(new Error(m || `Pool server error ${r.status}`), { status: r.status });
+      throw Object.assign(new Error(m || `WaveFlow server error ${r.status}`), { status: r.status });
     }
     return r;
   },
   json: async (path, opts) => (await Pool.call(path, opts)).json(),
+  async fetch(path, opts) {
+    try { return await fetch(this.url() + path, opts); } catch (e) {
+      if (e.name === 'AbortError') throw e;
+      throw new Error("Can't reach the WaveFlow server. Check your internet connection and try again.");
+    }
+  },
   async refresh() {
     if (!this.url()) { this.me = null; this.models = []; }
     else {
@@ -284,6 +293,8 @@ function greet() {
 
 function updateModelUI() {
   $('#modelName').textContent = model ? model.name : 'Choose a model';
+  const ln = model && logoName(model.name + ' ' + model.id, model.provider);
+  $('#modelLogo').innerHTML = ln ? `<img class="logo" src="logos/${ln}.svg" alt="">` : '';
   $('#thinkBtn').hidden = !(model && model.type === 'local' && model.kind === 'chat');
   $('#input').placeholder = model?.kind === 'image' ? 'Describe an image…' : 'How can I help you today?';
 }
@@ -347,6 +358,9 @@ window.duplexBack = () => {
   return false;
 };
 
+// A short tick on key actions (needs the VIBRATE permission in the app).
+const haptic = () => { try { navigator.vibrate?.(8); } catch { /* not supported */ } };
+
 // ---------------------------------------------------------------- brand logos
 // First match wins, so families (gemma, llama…) come before the companies that also host others.
 const LOGOS = [
@@ -357,9 +371,9 @@ const LOGOS = [
   [/minimax/, 'minimax'], [/sdxs|\bsd[\s_-]|stable|diffusion|sdxl/, 'stability'], [/gpt|dall-e|openai|chatgpt|codex|(^|[\s:/])o\d/, 'openai'],
 ];
 const PROVIDER_LOGO = { openai: 'openai', anthropic: 'claude', gemini: 'gemini', mistral: 'mistral', deepseek: 'deepseek', xai: 'grok', groq: 'groq', openrouter: 'openrouter' };
+const logoName = (text, provider) => LOGOS.find(([re]) => re.test(String(text).toLowerCase()))?.[1] || PROVIDER_LOGO[provider];
 function logo(text, provider, fallback) {
-  const s = String(text).toLowerCase();
-  const name = LOGOS.find(([re]) => re.test(s))?.[1] || PROVIDER_LOGO[provider];
+  const name = logoName(text, provider);
   return name ? `<img class="logo" src="logos/${name}.svg" alt="">` : icon(fallback);
 }
 
@@ -382,7 +396,7 @@ function renderPicker() {
     : `<div class="notice">No on-device models yet. Download one to chat offline.<div class="row"><button class="btn-grad btn-sm" data-open="models">Browse models</button></div></div>`;
   html += `<div class="pick-group">${icon('i-cloud')}Shared API</div>`;
   const me = Pool.me;
-  if (!Pool.url()) html += `<div class="notice">Connect a WaveFlow pool server in Settings, then add your API key to unlock shared models.<div class="row"><button class="btn-grad btn-sm" data-open="settings">Open settings</button></div></div>`;
+  if (!Pool.url()) html += `<div class="notice">The shared pool is not set up in this version of WaveFlow yet.</div>`;
   else if (!me) html += `<div class="notice">${statusHTML('Loading shared models…')}</div>`;
   else if (me.error) html += `<div class="error">${esc(me.error)}</div>`;
   else if (!me.eligible) html += `<div class="notice">${esc(me.reason || 'Add an API key to use shared models.')}<div class="row"><button class="btn-grad btn-sm" data-open="settings">Settings</button></div></div>`;
@@ -397,12 +411,13 @@ function renderPicker() {
 }
 
 function choose(id) {
-  const c = [...localChoices(), ...Pool.models.map(m => ({ id: 'api:' + m.id, name: m.name, kind: m.kind, type: 'api' }))].find(x => x.id === id);
+  const c = [...localChoices(), ...Pool.models.map(m => ({ id: 'api:' + m.id, name: m.name, kind: m.kind, type: 'api', provider: m.provider }))].find(x => x.id === id);
   if (!c) return;
   model = c;
   S.set('model', c);
   updateModelUI();
   closeSheet();
+  haptic();
 }
 
 // ---------------------------------------------------------------- models page
@@ -440,12 +455,11 @@ function poll() {
 // ---------------------------------------------------------------- settings page
 function renderSettings() {
   const me = Pool.me;
-  $('#serverUrl').value = S.get('server', '');
   $('#ctxSize').value = String(S.get('ctx', 4096));
   $('#temperature').value = S.get('temp', 0.7);
   $('#tempVal').textContent = Number(S.get('temp', 0.7)).toFixed(2);
   let usage;
-  if (!Pool.url()) usage = '<p>Set the pool server address below to get started.</p>';
+  if (!Pool.url()) usage = '<p><b>The shared pool is not set up in this version yet.</b></p>';
   else if (!me) usage = '<p>Loading…</p>';
   else if (me.error) usage = `<p>${esc(me.error)}</p>`;
   else {
@@ -453,6 +467,7 @@ function renderSettings() {
     const hrs = Math.max(0, Math.ceil((me.resetsAt - Date.now()) / 3600e3));
     usage = `<div class="meter"><i style="width:${pct}%"></i></div>
       <div class="usage-line"><span>${me.used} / ${me.limit} requests today</span><span>resets in ${hrs} h</span></div>
+      ${me.pool ? `<div class="pool-stat">${icon('i-cloud')}${me.pool.members} member${me.pool.members === 1 ? '' : 's'} sharing ${me.pool.keys} key${me.pool.keys === 1 ? '' : 's'}</div>` : ''}
       ${me.eligible ? '' : `<p style="margin-top:10px"><b>${esc(me.reason || '')}</b></p>`}`;
   }
   $('#usage').innerHTML = usage;
@@ -599,10 +614,13 @@ async function readSSE(res, onEvent) {
     if (done) break;
     buf += dec.decode(value, { stream: true });
     let i;
-    while ((i = buf.indexOf('\n\n')) >= 0) {
+    while ((i = buf.indexOf('\n')) >= 0) {
       const line = buf.slice(0, i).trim();
-      buf = buf.slice(i + 2);
-      if (line.startsWith('data:')) onEvent(JSON.parse(line.slice(5)));
+      buf = buf.slice(i + 1);
+      if (!line.startsWith('data:') || line === 'data: [DONE]') continue;
+      let ev;
+      try { ev = JSON.parse(line.slice(5)); } catch { continue; }
+      onEvent(ev);
     }
   }
 }
@@ -613,6 +631,7 @@ async function send(text) {
   if (!model) { toast('Choose a model first'); openSheet(); return; }
   if (model.type === 'local' && !localFiles.has(model.file) && N) { refreshFiles(); if (!localFiles.has(model.file)) { toast('That model is not downloaded'); openPanel('models'); return; } }
   if (model.type === 'local' && !N) { toast('On-device models run in the WaveFlow Android app'); return; }
+  haptic();
   if (!chat) { chat = { id: uid(), title: '', messages: [], created: Date.now() }; chats.unshift(chat); }
   chat.messages.push({ role: 'user', content: text, files: attachments });
   if (!chat.title) chat.title = (text || attachments[0]?.name || 'New chat').slice(0, 60);
@@ -650,11 +669,23 @@ async function generate() {
       }, { token: view.append, status: view.status });
     } else {
       const res = await Pool.call('/v1/chat', { method: 'POST', body: JSON.stringify({ model: m.id.slice(4), messages: buildHistory(m) }), signal: ctrl.signal });
+      // The server passes the provider's stream through: Anthropic events or OpenAI-style chunks.
+      const anthropic = m.id.startsWith('api:anthropic:');
+      let thinking = false;
       await readSSE(res, ev => {
-        if (ev.error) throw new Error(ev.error);
-        if (ev.t) view.append(ev.t);
-        if (ev.done && Pool.me) { Pool.me.used = ev.used; updateBadge(); }
+        if (ev.error) throw new Error(ev.error.message || String(ev.error));
+        if (anthropic) {
+          if (ev.type === 'content_block_delta' && ev.delta?.type === 'text_delta') view.append(ev.delta.text);
+          if (ev.type === 'message_delta' && ev.delta?.stop_reason === 'refusal') view.append('\n\n_The model declined to answer this request._');
+          return;
+        }
+        const d = ev.choices?.[0]?.delta || {};
+        const reasoning = d.reasoning_content || d.reasoning;
+        if (reasoning) { if (!thinking) { view.append('<think>'); thinking = true; } view.append(reasoning); }
+        if (d.content) { if (thinking) { view.append('</think>\n\n'); thinking = false; } view.append(d.content); }
       });
+      if (thinking) view.append('</think>');
+      Pool.refresh();
     }
   } catch (e) {
     if (e.name !== 'AbortError') msg.error = e.message || String(e);
@@ -756,12 +787,6 @@ $('#fileInput').addEventListener('change', async e => {
   renderAttachments();
 });
 
-$('#serverUrl').addEventListener('change', e => {
-  const url = e.target.value.trim().replace(/\/+$/, '');
-  // API keys travel to this server, and the WebView blocks http calls from the app anyway.
-  if (url && !/^https:\/\//.test(url)) { e.target.value = S.get('server', ''); return toast('The server address must start with https://'); }
-  S.set('server', url); S.set('token', null); Pool.me = null; renderSettings(); Pool.refresh();
-});
 $('#ctxSize').addEventListener('change', e => S.set('ctx', +e.target.value));
 $('#temperature').addEventListener('input', e => { S.set('temp', +e.target.value); $('#tempVal').textContent = (+e.target.value).toFixed(2); });
 $('#keyAdd').onclick = async () => {
@@ -771,8 +796,9 @@ $('#keyAdd').onclick = async () => {
   b.disabled = true;
   b.textContent = 'Checking key…';
   try {
-    const r = await Pool.json('/v1/keys', { method: 'POST', body: JSON.stringify({ key, provider: $('#keyProvider').value || undefined }) });
+    const r = await Pool.json('/v1/keys', { method: 'POST', body: JSON.stringify({ key }) });
     $('#keyInput').value = '';
+    haptic();
     toast(`${PROVIDERS[r.provider]} key added · ${r.models} model${r.models === 1 ? '' : 's'} unlocked`);
     Pool.refresh();
   } catch (err) { toast(err.message); }

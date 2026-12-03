@@ -8,3 +8,4 @@ local.properties
 node_modules/
 server/data/
 .idea/
+.wrangler/

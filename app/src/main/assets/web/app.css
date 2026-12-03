@@ -301,3 +301,16 @@ input, select, textarea { outline: none; }
 .tag.rec { background: var(--grad); color: #fff; margin-left: 6px; vertical-align: 2px; }
 .dl-ic { width: 36px; height: 36px; border-radius: 11px; display: grid; place-items: center; flex: none; background: var(--bg-tint); color: var(--navy-700); }
 .dl-ic svg { width: 18px; height: 18px; }
+
+/* edge to edge: the page draws under the status bar so the navy glow runs to the top edge;
+   --sat (status bar height, set by the Android shell) keeps every control below it */
+#main, .panel { padding-top: var(--sat, 0px); }
+#drawer { padding-top: calc(14px + var(--sat, 0px)); }
+
+#modelLogo:empty { display: none; }
+#modelLogo .logo { width: 18px; height: 18px; display: block; margin-right: 4px; }
+.pool-stat { display: flex; align-items: center; gap: 6px; margin-top: 10px; font-size: 13px; color: rgba(255, 255, 255, .9); }
+.pool-stat svg { width: 16px; height: 16px; }
+.works-with { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin: 12px 2px 2px; }
+.works-with span { font-size: 12.5px; color: var(--text-3); }
+.works-with img { width: 18px; height: 18px; }

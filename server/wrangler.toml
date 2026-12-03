@@ -1,0 +1,15 @@
+name = "waveflow-pool"
+main = "src/worker.js"
+compatibility_date = "2026-11-01"
+workers_dev = true
+
+[vars]
+DAILY_LIMIT = "50"
+
+[[durable_objects.bindings]]
+name = "POOL"
+class_name = "Pool"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Pool"]

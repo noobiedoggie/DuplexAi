@@ -1,16 +1,21 @@
 {
-  "name": "duplex-pool",
+  "name": "waveflow-pool",
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Shared API-key pool for the WaveFlow app",
-  "main": "server.js",
-  "engines": { "node": ">=22.5" },
+  "description": "Shared API-key pool for the WaveFlow app (Cloudflare Worker)",
+  "engines": {
+    "node": ">=22.5"
+  },
   "scripts": {
-    "start": "node server.js",
-    "test": "node --test"
+    "test": "node --test",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "1.16.0"
+  },
+  "devDependencies": {
+    "wrangler": "^4.170.0"
   }
 }

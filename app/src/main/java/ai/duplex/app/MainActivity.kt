@@ -23,6 +23,7 @@ import androidx.webkit.WebViewAssetLoader
 class MainActivity : ComponentActivity() {
     private lateinit var web: WebView
     private var fileCallback: ValueCallback<Array<Uri>>? = null
+    private var statusBarDp = 0f
     private val pickFile = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         fileCallback?.onReceiveValue(uri?.let { arrayOf(it) })
         fileCallback = null
@@ -49,6 +50,8 @@ class MainActivity : ComponentActivity() {
                 override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest) =
                     assets.shouldInterceptRequest(request.url)
 
+                override fun onPageFinished(view: WebView, url: String) = pushStatusBar()
+
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                     if (request.url.host == "appassets.androidplatform.net") return false
                     startActivity(Intent(Intent.ACTION_VIEW, request.url))
@@ -64,15 +67,17 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        // A WebView ignores its own padding, so the insets go on a wrapper: the page then really
-        // shrinks below the status bar and above the keyboard.
+        // A WebView ignores its own padding, so the insets go on a wrapper: the page really shrinks
+        // above the keyboard. The top stays edge to edge and the page pads itself with --sat.
         val root = FrameLayout(this).apply { setBackgroundColor(Color.WHITE); addView(web) }
         setContentView(root)
 
         ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
-            v.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, ime.bottom))
+            v.setPadding(bars.left, 0, bars.right, maxOf(bars.bottom, ime.bottom))
+            statusBarDp = bars.top / resources.displayMetrics.density // CSS px == dp in the WebView
+            pushStatusBar()
             WindowInsetsCompat.CONSUMED
         }
 
@@ -87,6 +92,9 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) web.loadUrl("https://appassets.androidplatform.net/assets/web/index.html")
         else web.restoreState(savedInstanceState)
     }
+
+    private fun pushStatusBar() =
+        web.evaluateJavascript("document.documentElement.style.setProperty('--sat','${statusBarDp}px')", null)
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
