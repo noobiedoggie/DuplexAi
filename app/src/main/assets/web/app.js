@@ -207,7 +207,7 @@ function renderMarkdown(text, msg, streaming) {
   const t = text.match(/^\s*<think>([\s\S]*?)(<\/think>|$)/);
   if (t) {
     const closed = !!t[2];
-    html += `<details class="think${closed ? '' : ' live'}"${closed ? '' : ' open'}><summary>${icon('i-bulb')}<span>${closed ? 'Thought process' : 'Thinking…'}</span></summary><div class="think-body">${esc(t[1].trim())}</div></details>`;
+    html += `<details class="think${closed ? '' : ' live'}"${closed ? '' : ' open'}><summary><span>${closed ? 'Thought process' : 'Thinking…'}</span>${icon('i-chev')}</summary><div class="think-body">${esc(t[1].trim())}</div></details>`;
     text = text.slice(t[0].length);
   }
   ARTS.set(msg, []);
@@ -424,23 +424,36 @@ function choose(id) {
 function renderCatalog() {
   if (!isOpen('models')) return;
   $('#deviceInfo').textContent = N ? `${device.ramGB.toFixed(1)} GB RAM · ${device.freeGB.toFixed(1)} GB free` : 'Open WaveFlow on your phone to download models';
-  $('#catalog').innerHTML = allLocal().map(m => {
+  const row = m => {
     const have = localFiles.has(m.file);
     const d = downloads[m.file];
+    const busy = d && !have && d.status !== 'failed';
     const pct = d && d.total > 0 ? Math.floor(100 * d.done / d.total) : 0;
     const tight = device.ramGB && device.ramGB < m.ram;
-    let actions;
-    if (have) actions = `<small>Downloaded · ${m.size ? m.size.toFixed(1) + ' GB' : ''}</small><button class="btn-ghost" data-delmodel="${esc(m.file)}">Delete</button><button class="btn-grad" data-use="${esc(m.id)}">Use</button>`;
-    else if (d && d.status !== 'failed') actions = `<small>${d.status === 'paused' ? 'Waiting for network…' : `Downloading… ${pct}%`}</small><button class="btn-ghost" data-cancel="${esc(m.file)}">Cancel</button>`;
-    else actions = `<small>${d ? 'Download failed' : m.size ? m.size.toFixed(2) + ' GB' : 'Custom'}</small><button class="btn-grad" data-dl="${esc(m.id)}">${icon('i-down')}${d ? 'Retry' : 'Download'}</button>`;
-    return `<div class="model-card${have ? ' ready' : ''}">
-      <div class="model-top"><span class="pick-ic">${logo(m.name + ' ' + (m.repo || m.file), null, m.kind === 'image' ? 'i-image' : 'i-chip')}</span>
-        <div><b>${esc(m.name)}</b><small>${esc(m.repo || m.url)}</small></div>
-        ${m.custom ? `<button class="icon-btn" data-rmcustom="${esc(m.id)}" aria-label="Remove">${icon('i-x')}</button>` : ''}</div>
-      <div class="tags">${(m.tags || []).map(t => `<span class="tag">${esc(t)}</span>`).join('')}${m.ram ? `<span class="tag${tight ? ' warn' : ''}">${tight ? 'Needs ' : ''}${m.ram} GB RAM</span>` : ''}</div>
-      ${d && !have && d.status !== 'failed' ? `<div class="progress"><i style="width:${pct}%"></i></div>` : ''}
-      <div class="model-actions">${actions}</div></div>`;
-  }).join('');
+    const size = m.size ? m.size.toFixed(1) + ' GB' : 'Custom';
+    let sub, act, warn = '';
+    if (have) {
+      sub = `On your phone · ${size}`;
+      act = model?.id === 'local:' + m.id ? `<span class="pill use">In use</span>` : `<button class="btn-soft" data-use="${esc(m.id)}">Use</button>`;
+      act += `<button class="icon-btn" data-delmodel="${esc(m.file)}" aria-label="Delete ${esc(m.name)}">${icon('i-trash')}</button>`;
+    } else if (busy) {
+      sub = d.status === 'paused' ? 'Waiting for network…' : `Downloading… ${pct}%`;
+      act = `<button class="icon-btn" data-cancel="${esc(m.file)}" aria-label="Cancel">${icon('i-x')}</button>`;
+    } else {
+      sub = d ? 'Download failed · tap to retry' : [size, ...(m.tags || [])].join(' · ');
+      if (tight && !d) warn = ` · <span class="warn">needs ${m.ram} GB RAM</span>`;
+      act = `<button class="dl-ic" data-dl="${esc(m.id)}" aria-label="Download ${esc(m.name)}">${icon('i-down')}</button>`;
+    }
+    return `<div class="mrow${have ? ' ready' : ''}">
+      <span class="pick-ic">${logo(m.name + ' ' + (m.repo || m.file), null, m.kind === 'image' ? 'i-image' : 'i-chip')}</span>
+      <div class="mrow-text"><b>${esc(m.name)}</b><small>${esc(sub)}${warn}</small>
+        ${busy ? `<div class="progress"><i style="width:${pct}%"></i></div>` : ''}</div>
+      <div class="mrow-act">${act}${m.custom ? `<button class="icon-btn" data-rmcustom="${esc(m.id)}" aria-label="Remove">${icon('i-x')}</button>` : ''}</div>
+    </div>`;
+  };
+  const group = (title, list) => list.length ? `<div class="pick-group">${title}</div><div class="card list">${list.map(row).join('')}</div>` : '';
+  const all = allLocal();
+  $('#catalog').innerHTML = group('Chat & coding', all.filter(m => m.kind !== 'image')) + group('Images', all.filter(m => m.kind === 'image'));
 }
 
 let pollT = 0;
