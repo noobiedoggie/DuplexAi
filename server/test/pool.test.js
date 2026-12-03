@@ -48,6 +48,20 @@ globalThis.fetch = async (input, init = {}) => {
   if (url.startsWith('https://api.anthropic.com/v1/models')) {
     return Response.json({ data: [{ type: 'model', id: 'claude-test', display_name: 'Claude Test', created_at: '2026-01-01T00:00:00Z', max_tokens: 1000 }], has_more: false, first_id: 'claude-test', last_id: 'claude-test' });
   }
+  // Web search tools: nothing found for "nothing to find", an outage for keys with "down" in them.
+  const found = init.body && !/nothing to find/.test(init.body);
+  if (url === 'https://api.openai.com/v1/responses') {
+    return Response.json({ output: [{ type: 'web_search_call' }, { type: 'message', content: [{ type: 'output_text', text: 'News from the web.',
+      annotations: found ? [{ type: 'url_citation', url: 'https://news.example/a', title: 'Example News' }] : [] }] }] });
+  }
+  if (url.startsWith('https://api.anthropic.com/v1/messages') && JSON.parse(init.body).tools?.[0]?.type === 'web_search_20250305') {
+    if (key.includes('down')) return Response.json({ type: 'error', error: { type: 'api_error', message: 'Overloaded' } }, { status: 500 });
+    return Response.json({ id: 'm', type: 'message', role: 'assistant', model: 'claude-test', stop_reason: 'end_turn', usage: { input_tokens: 1, output_tokens: 1 }, content: [
+      { type: 'server_tool_use', id: 's', name: 'web_search', input: { query: 'q' } },
+      { type: 'web_search_tool_result', tool_use_id: 's', content: [{ type: 'web_search_result', url: 'https://fans.example/t', title: 'Fan wiki', encrypted_content: 'x' }] },
+      { type: 'text', text: 'A wooden log with a bat.', citations: found ? [{ type: 'web_search_result_location', url: 'https://fans.example/t', title: 'Fan wiki', cited_text: 'log', encrypted_index: 'x' }] : null },
+    ] });
+  }
   if (url.startsWith('https://api.anthropic.com/v1/messages')) {
     const body = JSON.parse(init.body);
     if (!body.stream) { // value probe
@@ -253,6 +267,7 @@ test('web search: Google through a pooled Gemini key for members, Wikipedia othe
   assert.equal(wiki.engine, 'Wikipedia');
   assert.deepEqual(wiki.sources, [{ title: 'Tung Tung Tung Sahur', url: 'https://en.wikipedia.org/wiki/Tung_Tung_Tung_Sahur' }]);
   assert.match(wiki.text, /AI-generated character\): An Italian brainrot character/);
+  assert.match(wiki.note, /Add an API key/); // the app tells guests why they only get Wikipedia
   // In the reader's language when that Wikipedia has it (filler words of their language dropped on the retry)...
   const fr = await search(guest, { query: "génère une image de tung tung tung sahur s'il te plaît", lang: 'fr-FR' });
   assert.deepEqual(fr.sources, [{ title: 'Tung Tung Tung Sahur', url: 'https://fr.wikipedia.org/wiki/Tung_Tung_Tung_Sahur' }]);
@@ -271,10 +286,32 @@ test('web search: Google through a pooled Gemini key for members, Wikipedia othe
   assert.match(bodies.at(-1).contents[0].parts[0].text, /what .* look like.*in English/);
   assert.equal((await (await call(gina, 'GET', '/v1/me')).json()).used, 1);
 
-  // Gemini answered without searching: Wikipedia instead, and the credit is refunded.
-  assert.equal((await search(gina, { query: 'nothing to find' })).engine, 'Wikipedia');
+  // Nothing found by any key that can search: Wikipedia instead, and the credit is refunded.
+  const none = await search(gina, { query: 'nothing to find' });
+  assert.deepEqual([none.engine, none.note], ['Wikipedia', 'The web search found nothing.']);
   assert.equal((await (await call(gina, 'GET', '/v1/me')).json()).used, 1);
   assert.equal((await call(gina, 'POST', '/v1/search', { query: ' ' })).status, 400);
   await search(gina, { query: 'quién ganó ayer' });
   assert.match(bodies.at(-1).contents[0].parts[0].text, /in the language of the message/);
+});
+
+test('web search through Claude and OpenAI keys, and the next key when one fails', async () => {
+  const search = (t, body) => call(t, 'POST', '/v1/search', body).then(r => r.json());
+  const member = async key => { const t = await register(); assert.equal((await call(t, 'POST', '/v1/keys', { key })).status, 200); return t; };
+
+  const ann = await member('sk-ant-ann-0000000000');
+  assert.deepEqual(await search(ann, { query: 'tung tung tung sahur' }),
+    { engine: 'Web', text: 'A wooden log with a bat.', sources: [{ title: 'Fan wiki', url: 'https://fans.example/t' }] });
+  assert.deepEqual([seenKeys.at(-1), bodies.at(-1).model, bodies.at(-1).tools], ['sk-ant-ann-0000000000', 'claude-test', [{ type: 'web_search_20250305', name: 'web_search', max_uses: 3 }]]);
+
+  const otto = await member('sk-otto-000000000000');
+  assert.deepEqual(await search(otto, { query: 'latest news' }),
+    { engine: 'Web', text: 'News from the web.', sources: [{ title: 'Example News', url: 'https://news.example/a' }] });
+  assert.deepEqual([bodies.at(-1).model, bodies.at(-1).tools], ['gpt-test', [{ type: 'web_search' }]]);
+
+  const dana = await member('sk-ant-down-000000000');
+  const r = await search(dana, { query: 'tung tung tung sahur' });
+  assert.notEqual(r.engine, 'Wikipedia'); // her key is down, another member's key searched
+  assert.ok(seenKeys.includes('sk-ant-down-000000000'));
+  assert.equal((await (await call(dana, 'GET', '/v1/me')).json()).used, 1);
 });

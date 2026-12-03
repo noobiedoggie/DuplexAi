@@ -282,6 +282,7 @@ function messageBody(m) {
   else if (!m.done) html += statusHTML(m.status);
   if (m.sources?.length) html += `<div class="sources">${icon('i-globe')}<span>${esc(m.engine || 'Web')}</span>${m.sources.slice(0, 6).map((s, i) =>
     `<a href="${esc(/^https?:/i.test(s.url) ? s.url : '#')}" target="_blank" rel="noopener" title="${esc(s.title)}">${i + 1} · ${esc(/\./.test(s.title) || !hostOf(s.url).endsWith('google.com') ? s.title : hostOf(s.url))}</a>`).join('')}</div>`;
+  if (m.searchNote) html += `<div class="search-note">Wikipedia only: ${esc(m.searchNote)}</div>`;
   if (m.error) html += `<div class="error">${esc(m.error)}</div>`;
   return html;
 }
@@ -773,6 +774,7 @@ async function generate() {
         method: 'POST', signal: ctrl.signal,
         body: JSON.stringify({ query: asked.at(-1).content, context: asked.at(-2)?.content, image: m.kind === 'image', lang: navigator.language }),
       }).catch(e => { if (e.name === 'AbortError') throw e; return null; }); // no search, still answer
+      msg.searchNote = web?.note || undefined;
       if (web?.sources?.length) Object.assign(msg, { sources: web.sources, engine: web.engine }); else web = null;
       view.status('');
     }

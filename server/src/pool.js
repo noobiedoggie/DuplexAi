@@ -216,11 +216,45 @@ async function googleSearch(key, model, prompt) {
   if (res.status === 401 || res.status === 403) res = await send(second);
   if (!res.ok) throw await upstreamError(res);
   const c = (await res.json()).candidates?.[0];
-  const sources = (c?.groundingMetadata?.groundingChunks || []).map(g => g.web).filter(w => /^https?:/.test(w?.uri || ''))
-    .map(w => ({ title: w.title || new URL(w.uri).hostname, url: w.uri }));
+  const sources = uniqueSources((c?.groundingMetadata?.groundingChunks || []).map(g => g.web && { title: g.web.title, url: g.web.uri }));
   const text = (c?.content?.parts || []).map(p => p.text || '').join('').trim();
   return sources.length && text ? { text, sources } : null;
 }
+
+/** Claude's web search tool: Claude searches, reads the pages it finds and writes the brief with citations. */
+async function claudeSearch(key, model, prompt) {
+  const msg = await new Anthropic({ apiKey: key, maxRetries: 0 }).messages.create({
+    model, max_tokens: 1024, messages: [{ role: 'user', content: prompt }],
+    tools: [{ type: 'web_search_20250305', name: 'web_search', max_uses: 3 }],
+  }).catch(e => { throw anthropicError(e); });
+  const text = msg.content.filter(b => b.type === 'text').map(b => b.text).join('').trim();
+  const sources = uniqueSources(msg.content.flatMap(b => b.citations || []));
+  return sources.length && text ? { text, sources } : null;
+}
+
+/** OpenAI's web search tool, through the Responses API. */
+async function openaiSearch(key, model, prompt) {
+  const res = await fetch(PROVIDERS.openai + '/responses', {
+    method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model, input: prompt, tools: [{ type: 'web_search' }] }),
+  });
+  if (!res.ok) throw await upstreamError(res);
+  const parts = ((await res.json()).output || []).filter(o => o.type === 'message').flatMap(o => o.content || []).filter(c => c.type === 'output_text');
+  const text = parts.map(c => c.text).join('').trim();
+  const sources = uniqueSources(parts.flatMap(c => c.annotations || []).filter(a => a.type === 'url_citation'));
+  return sources.length && text ? { text, sources } : null;
+}
+
+/** Web links only, each once, at most 6. */
+const uniqueSources = list => [...new Map(list.filter(s => /^https?:/.test(s?.url || ''))
+  .map(s => [s.url, { title: s.title || new URL(s.url).hostname, url: s.url }])).values()].slice(0, 6);
+const chatModel = (models, ...prefs) => prefs.map(re => models.find(m => m.kind === 'chat' && re.test(m.id))).find(Boolean)?.id;
+/** Providers whose keys can search the whole web, and the model each searches with. */
+const ENGINES = {
+  gemini: { name: 'Google', model: searchModel, run: googleSearch },
+  anthropic: { name: 'Web', model: ms => chatModel(ms, /haiku/, /sonnet/, /./), run: claudeSearch },
+  openai: { name: 'Web', model: ms => chatModel(ms.filter(m => !/audio|realtime|tts|transcribe|search|nano|codex/.test(m.id)), /^gpt-.*mini/, /^gpt-/), run: openaiSearch },
+};
 
 /** Wikipedia, for everyone and as the fallback: the intros of the best matching articles, from the Wikipedia
  *  in the reader's language (lang like "fr-FR") when it has them, else English. */
@@ -579,22 +613,34 @@ export class PoolCore {
       const body = await readJson(req);
       const query = String(body.query || '').trim().slice(0, 400);
       if (!query) return json(400, { error: 'Nothing to search for.' });
-      // Google (through a pooled Gemini key, 1 credit) for members; Wikipedia for everyone else and as the fallback.
-      const gems = this.poolKeys().filter(k => k.provider === 'gemini' && searchModel(JSON.parse(k.models)));
-      const gem = gems.find(k => k.user_id === userId) || gems[Math.floor(Math.random() * gems.length)];
-      if (gem && this.charge(userId, 1).eligible) {
+      // Members (1 credit): the whole web, through a pooled key whose provider can search (own keys first, then
+      // the others in random order, 3 tries at most). Wikipedia for everyone else and as the fallback.
+      const engineOf = k => { const e = ENGINES[k.provider]; const model = e?.model(JSON.parse(k.models)); return model && { ...e, model }; };
+      const keys = this.poolKeys().filter(engineOf);
+      const order = [...keys.filter(k => k.user_id === userId), ...keys.filter(k => k.user_id !== userId).sort(() => Math.random() - 0.5)].slice(0, 3);
+      let note = keys.length ? '' : 'No key in the pool can search the whole web yet. Add a Gemini, Claude or OpenAI key.';
+      const elig = keys.length ? this.charge(userId, 1) : null;
+      if (elig && !elig.eligible) note = elig.reason;
+      if (elig?.eligible) {
         const earlier = body.context ? `Earlier message, for context: """${String(body.context).slice(0, 300)}"""\n` : '';
         const prompt = body.image
           ? `Search the web to find out what the people, characters, places or things in this image request look like, then describe their appearance in English (image models follow it best), in under 120 words.\n${earlier}Request: """${query}"""`
           : `Search the web and write a short factual brief (under 200 words) with what is needed to answer this message: names, numbers, dates, latest news. Write it in the language of the message.\n${earlier}Message: """${query}"""`;
-        try {
-          // Not withPooledKey: a failed search must never retire a key that works for chat.
-          const found = await googleSearch(await this.decrypt(gem.enc), searchModel(JSON.parse(gem.models)), prompt);
-          if (found) return json(200, { engine: 'Google', ...found });
-        } catch { /* fall back to Wikipedia */ }
+        for (const k of order) {
+          const e = engineOf(k);
+          try {
+            // Not withPooledKey: a failed search must never retire a key that works for chat.
+            const found = await e.run(await this.decrypt(k.enc), e.model, prompt);
+            if (found) return json(200, { engine: e.name, ...found });
+            note = 'The web search found nothing.';
+          } catch (err) {
+            // Another member's provider error can quote part of their key, so only your own key's error is shown.
+            note = `The web search failed${k.user_id === userId ? ` (${err.message})` : ''}.`;
+          }
+        }
         this.refund(userId, 1);
       }
-      return json(200, { engine: 'Wikipedia', ...await wikiSearch(query, body.lang).catch(() => ({ text: '', sources: [] })) });
+      return json(200, { engine: 'Wikipedia', note, ...await wikiSearch(query, body.lang).catch(() => ({ text: '', sources: [] })) });
     }
 
     if (route === 'POST /v1/chat' || route === 'POST /v1/images') {
