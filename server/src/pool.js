@@ -189,7 +189,7 @@ async function makeImage({ provider, key, model, prompt }) {
 
 // ---------------------------------------------------------------- web search
 const WIKI = 'https://en.wikipedia.org';
-const WIKI_HEADERS = { 'Api-User-Agent': 'WaveFlow/1.0 (chat app web search)' };
+const WIKI_HEADERS = { 'User-Agent': 'WaveFlow/1.0 (chat app web search)' }; // Wikipedia answers 403 without one, and Workers send none
 const STOP = new Set('a an the of to in on at for and or with me my you your i is are was what who how why when where which please can could would tell about make create generate draw paint picture image photo show give'.split(' '));
 
 /** A Gemini model that can ground answers in Google Search. */
