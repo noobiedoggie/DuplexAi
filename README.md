@@ -22,6 +22,7 @@ The APK is signed with a debug key. If a later version is signed with a differen
 | `app/src/main/cpp/duplex_llama.cpp` | JNI wrapper around llama.cpp: chat templates, KV-cache reuse and UTF-8-safe streaming |
 | `sdnative/` | Separate module for stable-diffusion.cpp. Its ggml is statically linked and its symbols hidden, so it can't clash with llama.cpp's. |
 | `server/` | Pool server: a Cloudflare Worker with a SQLite-backed Durable Object |
+| `pc/` | WaveFlow for PC: a Node server (node-llama-cpp, MCP client) that serves the same UI to an Edge/Chrome app window |
 
 ## Build the APK
 
@@ -75,3 +76,15 @@ Tests: `npm install && npm test` at the repo root. Local run: `npm run dev -w se
 | SD Turbo | images in 4 steps | 2.0 GB | 4 GB |
 
 Any other GGUF can be added from **Models → Add a custom model** with an https link to the `.gguf` file.
+
+## WaveFlow for PC
+
+`pc/` runs the same UI on a PC, with bigger models (Qwen3.5 up to 35B, gpt-oss 20B, Gemma 4 31B, Devstral, GLM-4.7 Flash, Qwen3 Coder 30B) and MCP tools.
+
+- **Run from source:** `cd pc && npm install && npm start` (Node 22+). Models and settings live in `~/WaveFlow`.
+- **Windows build:** `cd pc && npm run build:win` makes `pc/dist/WaveFlow-PC-win64.zip` (portable: unzip, double-click `WaveFlow.cmd`).
+- **MCP tools:** Settings → Tools adds Roblox Studio, Blender, or any MCP server by command (`npx -y …`) or URL. Local models and shared API models can call them.
+- **Phone link:** the PC holds a WebSocket to the pool server. Settings → *Show a pairing code* gives a one-time 6-digit code; the phone types it under Settings → *Your PC* and then sees the PC's models in its model menu. Chats are relayed through the pool server, so it works from anywhere.
+- The server only listens on 127.0.0.1 and only answers its own window (Host, Origin and `X-WaveFlow` header checks).
+
+Tests: `cd pc && npm test`.

@@ -91,20 +91,48 @@ const isFallbackModel = id => /^claude-(fable-5-[12]|mythos-5-[12]|opus-5|sonnet
 function normalize(messages) {
   const out = [];
   for (const m of messages) {
+    if (m?.role === 'tool' && typeof m.content === 'string' && m.tool_call_id) { out.push({ role: 'tool', tool_call_id: String(m.tool_call_id), content: m.content }); continue; }
+    if (m?.role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.length) {
+      out.push({ role: 'assistant', content: typeof m.content === 'string' ? m.content : '', tool_calls: m.tool_calls.map(c => ({
+        id: String(c.id), type: 'function', function: { name: String(c.function?.name), arguments: String(c.function?.arguments || '{}') },
+        ...(c.extra_content && typeof c.extra_content === 'object' && { extra_content: c.extra_content }), // Gemini's thought signature must come back
+      })) });
+      continue;
+    }
     if (!['system', 'user', 'assistant'].includes(m?.role) || typeof m.content !== 'string') continue;
     const last = out.at(-1);
-    if (last && last.role === m.role && m.role !== 'system') last.content += '\n\n' + m.content;
+    if (last && last.role === m.role && m.role !== 'system' && !last.tool_calls) last.content += '\n\n' + m.content;
     else out.push({ role: m.role, content: m.content });
   }
   return out;
 }
 
-async function openAnthropic({ key, model, messages }) {
+const parseArgs = s => { try { return JSON.parse(s || '{}'); } catch { return {}; } };
+/** OpenAI-style messages (tool_calls, role "tool") -> Anthropic turns (tool_use / tool_result blocks). */
+function anthropicTurns(messages) {
+  const turns = [];
+  for (const m of messages) {
+    if (m.role === 'system') continue;
+    if (m.role === 'tool') {
+      const block = { type: 'tool_result', tool_use_id: m.tool_call_id, content: m.content };
+      const last = turns.at(-1);
+      if (last?.role === 'user' && last.content[0]?.type === 'tool_result') last.content.push(block);
+      else turns.push({ role: 'user', content: [block] });
+    } else if (m.tool_calls) {
+      turns.push({ role: 'assistant', content: [...(m.content ? [{ type: 'text', text: m.content }] : []),
+        ...m.tool_calls.map(c => ({ type: 'tool_use', id: c.id, name: c.function.name, input: parseArgs(c.function.arguments) }))] });
+    } else turns.push({ role: m.role, content: m.content });
+  }
+  while (turns[0]?.role === 'assistant') turns.shift();
+  return turns;
+}
+async function openAnthropic({ key, model, messages, tools }) {
   const client = new Anthropic({ apiKey: key, maxRetries: 0 });
   const system = messages.filter(m => m.role === 'system').map(m => m.content).join('\n\n');
-  const turns = messages.filter(m => m.role !== 'system');
-  while (turns[0]?.role === 'assistant') turns.shift();
-  const params = { model: model.id, max_tokens: Math.min(model.max || 8192, 64000), messages: turns, stream: true, ...(system && { system }) };
+  const params = {
+    model: model.id, max_tokens: Math.min(model.max || 8192, 64000), messages: anthropicTurns(messages), stream: true, ...(system && { system }),
+    ...(tools?.length && { tools: tools.map(t => ({ name: t.function.name, description: t.function.description || '', input_schema: t.function.parameters || { type: 'object' } })) }),
+  };
   try {
     // Current Claude models may decline a request; the server-side fallback re-runs it on a fallback model.
     return await (isFallbackModel(model.id)
@@ -114,11 +142,11 @@ async function openAnthropic({ key, model, messages }) {
   } catch (e) { throw anthropicError(e); }
 }
 
-async function openOpenAI({ provider, key, model, messages }) {
+async function openOpenAI({ provider, key, model, messages, tools }) {
   const res = await fetch(PROVIDERS[provider] + '/chat/completions', {
     method: 'POST',
     headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model: model.id, messages, stream: true }),
+    body: JSON.stringify({ model: model.id, messages, stream: true, ...(tools?.length && { tools }) }),
   });
   if (!res.ok) throw await upstreamError(res);
   return res;
@@ -169,17 +197,94 @@ const b64 = bytes => btoa(String.fromCharCode(...bytes));
 const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
 const today = () => new Date().toISOString().slice(0, 10);
 const resetsAt = () => { const d = new Date(); d.setUTCHours(24, 0, 0, 0); return d.getTime(); };
+const randomToken = () => toBase64(crypto.getRandomValues(new Uint8Array(32))).replace(/[+/=]/g, c => ({ '+': '-', '/': '_', '=': '' })[c]);
+const bearer = req => (req.headers.get('authorization') || '').replace(/^Bearer\s+/i, '');
 
 // ---------------------------------------------------------------- the pool
 export class PoolCore {
-  constructor(db, env = {}) {
+  /** pcSocket(pcId) returns the live WebSocket of a linked PC (Durable Object only). */
+  constructor(db, env = {}, pcSocket = () => null) {
     this.db = db;
+    this.pcSocket = pcSocket;
+    this.calls = new Map(); // relayed phone -> PC calls in flight: id -> { writer, ws }
+    this.pairFails = { minute: 0, n: 0 };
     this.limit = Number(env.DAILY_LIMIT) || 50;
     this.secret = env.POOL_SECRET;
     db.run('CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)');
     db.run('CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, token_hash TEXT UNIQUE NOT NULL, day TEXT, used INTEGER NOT NULL DEFAULT 0, created INTEGER)');
     db.run(`CREATE TABLE IF NOT EXISTS keys (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, provider TEXT NOT NULL,
       enc TEXT NOT NULL, key_hash TEXT UNIQUE NOT NULL, last4 TEXT, models TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active', created INTEGER)`);
+    db.run('CREATE TABLE IF NOT EXISTS pcs (id TEXT PRIMARY KEY, secret_hash TEXT UNIQUE NOT NULL, name TEXT, code TEXT, code_expires INTEGER, created INTEGER)');
+    db.run('CREATE TABLE IF NOT EXISTS pc_links (token_hash TEXT PRIMARY KEY, pc_id TEXT NOT NULL, created INTEGER)');
+  }
+
+  // --- PC link: a PC registers, shows a short code, a phone redeems it and can then call the PC through this server
+  async pcBySecret(secret) { return secret && this.db.all('SELECT * FROM pcs WHERE secret_hash = ?', await sha(secret))[0]; }
+  async pcRoute(req, route) {
+    if (route === 'POST /v1/pc/register') {
+      const { name } = await readJson(req);
+      const id = crypto.randomUUID();
+      const secret = randomToken();
+      this.db.run('INSERT INTO pcs (id, secret_hash, name, created) VALUES (?, ?, ?, ?)', id, await sha(secret), String(name || 'PC').slice(0, 40), Date.now());
+      return json(200, { id, secret });
+    }
+    if (route === 'POST /v1/pc/code') {
+      const pc = await this.pcBySecret(bearer(req));
+      if (!pc) return json(401, { error: 'Unknown PC' });
+      let code;
+      do code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1e6).padStart(6, '0');
+      while (this.db.all('SELECT 1 FROM pcs WHERE code = ? AND code_expires > ?', code, Date.now()).length);
+      const expires = Date.now() + 10 * 60_000;
+      this.db.run('UPDATE pcs SET code = ?, code_expires = ? WHERE id = ?', code, expires, pc.id);
+      return json(200, { code, expires });
+    }
+    if (route === 'POST /v1/pc/pair') {
+      // shortcut: one global limit of 30 wrong codes a minute keeps guessing a 6-digit code impractical; per-IP limits if the pool grows.
+      const minute = Math.floor(Date.now() / 60_000);
+      if (this.pairFails.minute !== minute) this.pairFails = { minute, n: 0 };
+      if (this.pairFails.n >= 30) return json(429, { error: 'Too many tries. Wait a minute and try again.' });
+      const code = String((await readJson(req)).code || '').replace(/\D/g, '');
+      const pc = code.length === 6 && this.db.all('SELECT * FROM pcs WHERE code = ? AND code_expires > ?', code, Date.now())[0];
+      if (!pc) { this.pairFails.n++; return json(400, { error: 'That code is wrong or expired. Get a new one in WaveFlow on your PC.' }); }
+      const token = randomToken();
+      this.db.run('INSERT INTO pc_links (token_hash, pc_id, created) VALUES (?, ?, ?)', await sha(token), pc.id, Date.now());
+      this.db.run('UPDATE pcs SET code = NULL WHERE id = ?', pc.id);
+      return json(200, { token, name: pc.name });
+    }
+    if (route === 'POST /v1/pc/call') {
+      const link = this.db.all('SELECT pc_id FROM pc_links WHERE token_hash = ?', await sha(bearer(req)))[0];
+      if (!link) return json(401, { error: 'This phone is not connected to a PC anymore. Connect it again in Settings.' });
+      const { method, payload } = await readJson(req);
+      const ws = this.pcSocket(link.pc_id);
+      if (!ws) return json(503, { error: 'Your PC is offline. Open WaveFlow on your PC and try again.' });
+      const id = crypto.randomUUID();
+      const { readable, writable } = new TransformStream();
+      this.calls.set(id, { writer: writable.getWriter(), ws });
+      ws.send(JSON.stringify({ id, method: String(method), payload }));
+      return new Response(readable, { headers: { ...CORS, 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-cache' } });
+    }
+    return json(404, { error: 'Not found' });
+  }
+  /** A message from a linked PC: {id, ev: [name, ...args], end}. Each event becomes one NDJSON line for the phone. */
+  pcMessage(raw) {
+    let m;
+    try { m = JSON.parse(raw); } catch { return; }
+    const call = this.calls.get(m.id);
+    if (!call) return;
+    const finish = () => { this.calls.delete(m.id); call.writer.close().catch(() => {}); };
+    call.writer.write(enc.encode(JSON.stringify(m.ev) + '\n')).catch(() => { // the phone went away: stop the work on the PC
+      this.calls.delete(m.id);
+      try { call.ws.send(JSON.stringify({ id: m.id, method: 'cancel' })); } catch { /* PC gone too */ }
+    });
+    if (m.end) finish();
+  }
+  /** A PC socket closed: end its calls in flight. */
+  pcGone(ws) {
+    for (const [id, c] of this.calls) {
+      if (c.ws !== ws) continue;
+      this.calls.delete(id);
+      c.writer.write(enc.encode(JSON.stringify(['error', 'Your PC disconnected.']) + '\n')).then(() => c.writer.close()).catch(() => {});
+    }
   }
 
   // --- encryption at rest (AES-256-GCM)
@@ -287,13 +392,14 @@ export class PoolCore {
     if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
     if (route === 'GET /' || route === 'GET /health') return json(200, { ok: true, name: 'waveflow-pool', limit: this.limit });
 
+    if (url.pathname.startsWith('/v1/pc/')) return this.pcRoute(req, route);
     if (route === 'POST /v1/register') {
-      const token = toBase64(crypto.getRandomValues(new Uint8Array(32))).replace(/[+/=]/g, c => ({ '+': '-', '/': '_', '=': '' })[c]);
+      const token = randomToken();
       this.db.run('INSERT INTO users (id, token_hash, day, used, created) VALUES (?, ?, ?, 0, ?)', crypto.randomUUID(), await sha(token), today(), Date.now());
       return json(200, { token });
     }
 
-    const token = (req.headers.get('authorization') || '').replace(/^Bearer\s+/i, '');
+    const token = bearer(req);
     const found = token && this.db.all('SELECT id FROM users WHERE token_hash = ?', await sha(token))[0];
     if (!found) return json(401, { error: 'Unknown device. Reopen the app to register again.' });
     const userId = found.id;
@@ -351,7 +457,8 @@ export class PoolCore {
         }
         const messages = normalize(body.messages || []);
         if (!messages.some(m => m.role === 'user')) throw new HttpError(400, 'No message to answer.');
-        const up = await this.withPooledKey(userId, body.model, k => (k.provider === 'anthropic' ? openAnthropic : openOpenAI)({ ...k, messages }));
+        const tools = Array.isArray(body.tools) ? body.tools.filter(t => t?.function?.name) : [];
+        const up = await this.withPooledKey(userId, body.model, k => (k.provider === 'anthropic' ? openAnthropic : openOpenAI)({ ...k, messages, tools }));
         return new Response(up.body, { headers: { ...CORS, 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' } });
       } catch (e) {
         this.refund(userId); // nothing was delivered, don't charge the member

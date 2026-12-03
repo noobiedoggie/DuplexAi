@@ -4,6 +4,9 @@
 
 const $ = (s, el = document) => el.querySelector(s);
 const N = window.DuplexNative || null;
+const PC = window.WaveFlowPC || null; // set when this UI runs in WaveFlow for PC
+const WHERE = PC ? 'this PC' : 'your phone';
+const CTX = PC ? 16384 : 4096; // default on-device context length
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const icon = id => `<svg><use href="#${id}"/></svg>`;
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -18,7 +21,7 @@ Make web pages a single self-contained HTML file with inline CSS and JS. Write R
 
 // ---------------------------------------------------------------- on-device model catalog
 const HF = 'https://huggingface.co/';
-const CATALOG = [
+const CATALOG = PC?.catalog || [
   { id: 'qwen35-08b', name: 'Qwen3.5 0.8B', kind: 'chat', tags: ['Fast', 'General'], repo: 'ggml-org/Qwen3.5-0.8B-GGUF', file: 'Qwen3.5-0.8B-Q8_0.gguf', size: 0.83, ram: 2 },
   { id: 'qwen25-coder-1.5b', name: 'Qwen2.5 Coder 1.5B', kind: 'chat', tags: ['Coding', 'Fast'], repo: 'Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF', file: 'qwen2.5-coder-1.5b-instruct-q4_k_m.gguf', size: 1.12, ram: 3 },
   { id: 'qwen25-coder-3b', name: 'Qwen2.5 Coder 3B', kind: 'chat', tags: ['Coding'], repo: 'Qwen/Qwen2.5-Coder-3B-Instruct-GGUF', file: 'qwen2.5-coder-3b-instruct-q4_k_m.gguf', size: 2.1, ram: 4 },
@@ -29,7 +32,12 @@ const CATALOG = [
   { id: 'sdxs-512', name: 'SDXS 512', kind: 'image', tags: ['Image', 'Instant'], repo: 'concedo/sdxs-512-tinySDdistilled-GGUF', file: 'sdxs-512-tinySDdistilled_Q8_0.gguf', size: 0.68, ram: 2, steps: 1, cfg: 1, sampler: 'euler' },
   { id: 'sd-turbo', name: 'SD Turbo', kind: 'image', tags: ['Image', 'Quality'], repo: 'Green-Sky/SD-Turbo-GGUF', file: 'sd_turbo-f16-q8_0.gguf', size: 2.02, ram: 4, steps: 4, cfg: 1, sampler: 'euler_a' },
 ].map(m => ({ ...m, url: HF + m.repo + '/resolve/main/' + m.file }));
-const allLocal = () => [...CATALOG, ...S.get('custom', [])];
+function allLocal() {
+  const list = [...CATALOG, ...S.get('custom', [])];
+  // On the PC, .gguf files copied into the models folder by hand show up too.
+  if (PC) for (const file of localFiles) if (!list.some(m => m.file === file)) list.push({ id: 'file:' + file, name: file.replace(/\.gguf$/i, ''), kind: 'chat', file, tags: ['From your models folder'] });
+  return list;
+}
 
 let device = { ramGB: 0, freeGB: 0 };
 let localFiles = new Set();
@@ -120,12 +128,45 @@ const Pool = {
   },
 };
 
+// ---------------------------------------------------------------- your PC, reached through the pool server
+const PCLink = {
+  models: null, // null while loading
+  error: '',
+  get: () => S.get('pc', null),
+  /** Runs `method` on the paired PC; streamed events go to `on`, resolves with the final result. */
+  async call(method, payload, on = {}, signal) {
+    const res = await Pool.fetch('/v1/pc/call', {
+      method: 'POST', signal, body: JSON.stringify({ method, payload }),
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + this.get()?.token },
+    });
+    if (!res.ok) {
+      let m; try { m = (await res.json()).error; } catch { /* not json */ }
+      if (res.status === 401) { S.set('pc', null); m = 'This phone is no longer paired with your PC. Pair it again in Settings.'; }
+      throw new Error(m || `WaveFlow server error ${res.status}`);
+    }
+    let result;
+    await readLines(res, line => {
+      const [ev, ...a] = JSON.parse(line);
+      if (ev === 'error') throw new Error(a[0]);
+      if (ev === 'done') result = a[0]; else on[ev]?.(...a);
+    });
+    return result;
+  },
+  async refresh() {
+    if (PC || !this.get()) return;
+    try { this.models = await this.call('models', {}); this.error = ''; } catch (e) { this.models = []; this.error = e.message; }
+    if ($('#picker').classList.contains('open')) renderPicker();
+  },
+};
+const pcChoices = () => (PCLink.models || []).map(m => ({ id: 'pc:' + m.file, name: m.name, kind: 'chat', type: 'pc', file: m.file, sub: 'Runs on ' + PCLink.get()?.name }));
+
 // ---------------------------------------------------------------- native bridge plumbing
 const pending = {};
 window.Duplex = {
   _token: (id, t) => pending[id]?.token?.(t),
   _status: (id, s) => pending[id]?.status?.(s),
   _progress: (id, a, b) => pending[id]?.progress?.(a, b),
+  _tool: (id, t) => pending[id]?.tool?.(t),
   _done: (id, s) => pending[id]?.done(s),
   _image: (id, d) => pending[id]?.done(d),
   _error: (id, m) => pending[id]?.error(m),
@@ -219,8 +260,10 @@ function renderMarkdown(text, msg, streaming) {
 // ---------------------------------------------------------------- rendering
 const statusHTML = s => `<div class="status-line"><span class="dots"><i></i><i></i><i></i></span>${esc(s || '')}</div>`;
 
+const TOOL_IC = { running: 'i-tool', done: 'i-check', error: 'i-x' };
 function messageBody(m) {
   let html = '';
+  if (m.tools?.length) html += `<div class="tools">${m.tools.map(t => `<span class="tool-chip ${t.state}">${icon(TOOL_IC[t.state] || 'i-tool')}${esc(t.server)} · ${esc(t.name)}</span>`).join('')}</div>`;
   if (m.image) html += `<div class="gen-image"><img src="${m.image}" alt="Generated image"><button data-saveimg aria-label="Download">${icon('i-down')}</button></div>`;
   else if (m.content) html += renderMarkdown(m.content, m, !m.done);
   else if (!m.done && m.progress) html += `<div class="img-progress">${esc(m.progress)}</div>`;
@@ -272,6 +315,7 @@ function streamView(msg) {
     append(t) { msg.content += t; later(); },
     status(s) { msg.status = s; later(); },
     progress(a, b) { msg.progress = `Painting… step ${a} / ${b}`; later(); },
+    tool(t) { const l = msg.tools ||= []; const i = l.findIndex(x => x.n === t.n); if (i < 0) l.push(t); else l[i] = t; later(); },
     finish() { cancelAnimationFrame(raf); el.replaceWith(messageEl(msg, chat.messages.indexOf(msg))); scrollDown(); },
   };
 }
@@ -295,7 +339,7 @@ function updateModelUI() {
   $('#modelName').textContent = model ? model.name : 'Choose a model';
   const ln = model && logoName(model.name + ' ' + model.id, model.provider);
   $('#modelLogo').innerHTML = ln ? `<img class="logo" src="logos/${ln}.svg" alt="">` : '';
-  $('#thinkBtn').hidden = !(model && model.type === 'local' && model.kind === 'chat');
+  $('#thinkBtn').hidden = !(model && (model.type === 'local' || model.type === 'pc') && model.kind === 'chat');
   $('#input').placeholder = model?.kind === 'image' ? 'Describe an image…' : 'How can I help you today?';
 }
 
@@ -334,7 +378,7 @@ function closePanel(id) {
 }
 const openDrawer = () => { renderChatList(); app.classList.add('drawer-open'); };
 const closeDrawer = () => app.classList.remove('drawer-open');
-function openSheet() { refreshFiles(); renderPicker(); $('#picker').classList.add('open'); app.classList.add('sheet-open'); Pool.refresh(); }
+function openSheet() { refreshFiles(); renderPicker(); $('#picker').classList.add('open'); app.classList.add('sheet-open'); Pool.refresh(); PCLink.refresh(); }
 function closeSheet() { document.querySelectorAll('.sheet.open').forEach(s => s.classList.remove('open')); app.classList.remove('sheet-open'); }
 
 /** First launch: ask which model to install, recommending the biggest chat model that runs comfortably. */
@@ -342,7 +386,7 @@ function openOnboarding() {
   S.set('onboarded', true);
   const fits = CATALOG.filter(m => m.ram <= device.ramGB);
   const best = [...fits].reverse().find(m => m.kind === 'chat' && m.ram <= device.ramGB * 0.75) || fits[0] || CATALOG[0];
-  $('#onboardHint').textContent = `Models run privately on your phone, even offline. Your phone has ${Math.round(device.ramGB)} GB of RAM. You can add or remove models anytime.`;
+  $('#onboardHint').textContent = `Models run privately on ${WHERE}, even offline. ${PC ? 'This PC' : 'Your phone'} has ${Math.round(device.ramGB)} GB of RAM. You can add or remove models anytime.`;
   $('#onboardList').innerHTML = [best, ...fits.filter(m => m !== best)].map(m => `<button class="pick" data-dl="${esc(m.id)}">
     <span class="pick-ic">${logo(m.name, null, 'i-chip')}</span>
     <div><b>${esc(m.name)}${m === best ? ' <span class="tag rec">Recommended</span>' : ''}</b><small>${m.size.toFixed(1)} GB · ${esc(m.tags.join(' · '))}</small></div>
@@ -394,6 +438,13 @@ function renderPicker() {
   let html = `<div class="pick-group">${icon('i-chip')}On this device</div>`;
   html += local.length ? local.map(item).join('')
     : `<div class="notice">No on-device models yet. Download one to chat offline.<div class="row"><button class="btn-grad btn-sm" data-open="models">Browse models</button></div></div>`;
+  const pc = !PC && PCLink.get();
+  if (pc) {
+    html += `<div class="pick-group">${icon('i-pc')}On ${esc(pc.name)}</div>`;
+    html += PCLink.error ? `<div class="error">${esc(PCLink.error)}</div>`
+      : !PCLink.models ? `<div class="notice">${statusHTML('Reaching your PC…')}</div>`
+      : pcChoices().map(item).join('') || '<div class="notice">No models on your PC yet. Download one in WaveFlow on your PC.</div>';
+  }
   html += `<div class="pick-group">${icon('i-cloud')}Shared API</div>`;
   const me = Pool.me;
   if (!Pool.url()) html += `<div class="notice">The shared pool is not set up in this version of WaveFlow yet.</div>`;
@@ -411,7 +462,7 @@ function renderPicker() {
 }
 
 function choose(id) {
-  const c = [...localChoices(), ...Pool.models.map(m => ({ id: 'api:' + m.id, name: m.name, kind: m.kind, type: 'api', provider: m.provider }))].find(x => x.id === id);
+  const c = [...localChoices(), ...pcChoices(), ...Pool.models.map(m => ({ id: 'api:' + m.id, name: m.name, kind: m.kind, type: 'api', provider: m.provider }))].find(x => x.id === id);
   if (!c) return;
   model = c;
   S.set('model', c);
@@ -423,7 +474,7 @@ function choose(id) {
 // ---------------------------------------------------------------- models page
 function renderCatalog() {
   if (!isOpen('models')) return;
-  $('#deviceInfo').textContent = N ? `${device.ramGB.toFixed(1)} GB RAM · ${device.freeGB.toFixed(1)} GB free` : 'Open WaveFlow on your phone to download models';
+  $('#deviceInfo').textContent = N ? `${device.ramGB.toFixed(1)} GB RAM · ${device.freeGB.toFixed(1)} GB free${PC ? ' · ' + (device.gpu || 'no GPU found') : ''}` : 'Open WaveFlow on your phone to download models';
   const row = m => {
     const have = localFiles.has(m.file);
     const d = downloads[m.file];
@@ -433,7 +484,7 @@ function renderCatalog() {
     const size = m.size ? m.size.toFixed(1) + ' GB' : 'Custom';
     let sub, act, warn = '';
     if (have) {
-      sub = `On your phone · ${size}`;
+      sub = `On ${WHERE} · ${size}`;
       act = model?.id === 'local:' + m.id ? `<span class="pill use">In use</span>` : `<button class="btn-soft" data-use="${esc(m.id)}">Use</button>`;
       act += `<button class="icon-btn" data-delmodel="${esc(m.file)}" aria-label="Delete ${esc(m.name)}">${icon('i-trash')}</button>`;
     } else if (busy) {
@@ -468,7 +519,8 @@ function poll() {
 // ---------------------------------------------------------------- settings page
 function renderSettings() {
   const me = Pool.me;
-  $('#ctxSize').value = String(S.get('ctx', 4096));
+  $('#ctxSize').value = String(S.get('ctx', CTX));
+  renderPcSettings();
   $('#temperature').value = S.get('temp', 0.7);
   $('#tempVal').textContent = Number(S.get('temp', 0.7)).toFixed(2);
   let usage;
@@ -491,6 +543,32 @@ function renderSettings() {
       <span class="pill ${k.status === 'active' ? '' : k.status}">${label[k.status] || k.status}</span>
       <button class="icon-btn" data-delkey="${k.id}" aria-label="Remove key">${icon('i-trash')}</button></div>`).join('')
     || '<p class="hint">No keys yet.</p>';
+}
+
+const MCP_LABEL = { connected: 'Connected', connecting: 'Connecting…', error: 'Not connected', off: 'Off' };
+function renderPcSettings() {
+  if (!PC) {
+    const pc = PCLink.get();
+    $('#pcPairForm').hidden = !!pc;
+    $('#pcPaired').innerHTML = pc ? `<div class="key-row"><span class="pick-ic">${icon('i-pc')}</span>
+      <div><b>${esc(pc.name)}</b><small>Pick its models in the model menu</small></div>
+      <button class="btn-soft" data-unpair>Disconnect</button></div>` : '';
+    return;
+  }
+  const st = PC.state;
+  $('#phoneLink').innerHTML = `<div class="pool-stat">${icon('i-phone')}${st.link.online ? 'Ready: your phone can reach this PC' : 'Offline: connecting to the WaveFlow server…'}</div>`;
+  $('#mcpList').innerHTML = st.mcp.map(s => `<div class="key-row">
+      <span class="pick-ic">${s.preset ? `<img class="logo" src="logos/${s.preset}.svg" alt="">` : icon('i-tool')}</span>
+      <div><b>${esc(s.name)}</b><small>${s.status === 'connected' ? `${s.tools} tool${s.tools === 1 ? '' : 's'}` : esc(s.error || MCP_LABEL[s.status] || s.status)}</small>
+        ${s.status === 'error' && s.help ? `<small class="mcp-help">${esc(s.help)}</small>` : ''}</div>
+      ${s.status === 'error' ? `<button class="btn-soft" data-mcpretry="${esc(s.id)}">Retry</button>` : `<span class="pill${s.status === 'connected' ? '' : ' paused'}">${MCP_LABEL[s.status] || s.status}</span>`}
+      <button class="icon-btn" data-mcprm="${esc(s.id)}" aria-label="Remove ${esc(s.name)}">${icon('i-trash')}</button></div>`).join('')
+    || '<p class="hint">No tools connected yet.</p>';
+}
+async function mcpAction(body) {
+  const r = await PC.post('/pc/mcp', body);
+  if (r.error) toast(r.error); else { PC.state = r; renderPcSettings(); }
+  return !r.error;
 }
 
 // ---------------------------------------------------------------- artifacts viewer
@@ -608,8 +686,8 @@ function buildHistory(m) {
   }));
   if (msgs.at(-1)?.role === 'assistant' && !msgs.at(-1).content) msgs.pop();
   // Keep the newest messages that fit the on-device context (≈3 chars per token, half the window).
-  if (m.type === 'local') {
-    let budget = S.get('ctx', 4096) * 1.5;
+  if (m.type === 'local' || m.type === 'pc') {
+    let budget = (m.type === 'pc' ? 16384 : S.get('ctx', CTX)) * 1.5;
     let start = msgs.length;
     while (start > 0 && budget - msgs[start - 1].content.length > 0) budget -= msgs[--start].content.length;
     msgs.splice(0, Math.min(start, msgs.length - 1)); // always keep the newest message
@@ -618,7 +696,7 @@ function buildHistory(m) {
   return [{ role: 'system', content: SYSTEM }, ...msgs];
 }
 
-async function readSSE(res, onEvent) {
+async function readLines(res, onLine) {
   const reader = res.body.getReader();
   const dec = new TextDecoder();
   let buf = '';
@@ -630,13 +708,16 @@ async function readSSE(res, onEvent) {
     while ((i = buf.indexOf('\n')) >= 0) {
       const line = buf.slice(0, i).trim();
       buf = buf.slice(i + 1);
-      if (!line.startsWith('data:') || line === 'data: [DONE]') continue;
-      let ev;
-      try { ev = JSON.parse(line.slice(5)); } catch { continue; }
-      onEvent(ev);
+      if (line) onLine(line);
     }
   }
 }
+const readSSE = (res, onEvent) => readLines(res, line => {
+  if (!line.startsWith('data:') || line === 'data: [DONE]') return;
+  let ev;
+  try { ev = JSON.parse(line.slice(5)); } catch { return; }
+  onEvent(ev);
+});
 
 async function send(text) {
   text = text.trim();
@@ -677,9 +758,19 @@ async function generate() {
       }
     } else if (m.type === 'local') {
       msg.stats = await nativeCall('chat', {
-        file: m.file, ctx: S.get('ctx', 4096), messages: buildHistory(m),
+        file: m.file, ctx: S.get('ctx', CTX), messages: buildHistory(m),
         maxTokens: 4096, temperature: S.get('temp', 0.7), thinking: S.get('think', false),
-      }, { token: view.append, status: view.status });
+      }, { token: view.append, status: view.status, tool: view.tool });
+    } else if (m.type === 'pc') {
+      msg.stats = await PCLink.call('chat', {
+        file: m.file, ctx: 16384, messages: buildHistory(m),
+        maxTokens: 4096, temperature: S.get('temp', 0.7), thinking: S.get('think', false),
+      }, { token: view.append, status: view.status, tool: view.tool }, ctrl.signal);
+    } else if (PC) {
+      // On the PC, shared API models run through the local server so they can use the connected MCP tools.
+      await nativeCall('chat', { api: m.id.slice(4), poolToken: await Pool.token(), messages: buildHistory(m) },
+        { token: view.append, status: view.status, tool: view.tool });
+      Pool.refresh();
     } else {
       const res = await Pool.call('/v1/chat', { method: 'POST', body: JSON.stringify({ model: m.id.slice(4), messages: buildHistory(m) }), signal: ctrl.signal });
       // The server passes the provider's stream through: Anthropic events or OpenAI-style chunks.
@@ -763,13 +854,17 @@ document.addEventListener('click', async e => {
     const err = N ? N.download(m.url, m.file) : 'Downloads work in the Android app';
     if (err) toast(err); else { toast(`Downloading ${m.name}…`); poll(); closeSheet(); }
   } else if (d.cancel) { N?.cancelDownload(d.cancel); poll(); }
-  else if (d.delmodel) { if (confirm('Delete this model from your phone?')) N?.deleteFile(d.delmodel); }
+  else if (d.delmodel) { if (confirm(`Delete this model from ${WHERE}?`)) N?.deleteFile(d.delmodel); }
   else if (d.use) { const c = localChoices().find(x => x.id === 'local:' + d.use); if (c) { model = c; S.set('model', c); updateModelUI(); closePanel('models'); toast(`Using ${c.name}`); } }
   else if (d.rmcustom) { S.set('custom', S.get('custom', []).filter(x => x.id !== d.rmcustom)); renderCatalog(); }
   else if (d.delkey) {
     try { await Pool.call('/v1/keys/' + d.delkey, { method: 'DELETE' }); toast('Key removed'); } catch (err) { toast(err.message); }
     Pool.refresh();
-  } else if ('skip' in d) closeSheet();
+  } else if ('unpair' in d) { S.set('pc', null); PCLink.models = null; if (model?.type === 'pc') { model = null; S.set('model', null); updateModelUI(); } renderPcSettings(); }
+  else if (d.mcpadd) mcpAction({ action: 'add', preset: d.mcpadd });
+  else if (d.mcprm) mcpAction({ action: 'remove', id: d.mcprm });
+  else if (d.mcpretry) mcpAction({ action: 'retry', id: d.mcpretry });
+  else if ('skip' in d) closeSheet();
   else if (d.rmatt) { attachments.splice(+d.rmatt, 1); renderAttachments(); }
 });
 
@@ -818,6 +913,34 @@ $('#keyAdd').onclick = async () => {
   b.disabled = false;
   b.textContent = 'Add key to the pool';
 };
+$('#pcPairBtn').onclick = async () => {
+  const code = $('#pcCode').value.replace(/\D/g, '');
+  if (code.length !== 6) return toast('Type the 6-digit code shown on your PC');
+  try {
+    const r = await Pool.fetch('/v1/pc/pair', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || `WaveFlow server error ${r.status}`);
+    S.set('pc', { token: j.token, name: j.name });
+    $('#pcCode').value = '';
+    haptic();
+    toast(`Connected to ${j.name}`);
+    PCLink.models = null;
+    PCLink.refresh();
+    renderPcSettings();
+  } catch (e) { toast(e.message); }
+};
+$('#pcCodeBtn').onclick = async () => {
+  const r = await PC.post('/pc/code');
+  if (r.error) return toast(r.error);
+  const mins = Math.round((r.expires - Date.now()) / 60e3);
+  $('#pcCodeOut').innerHTML = `<div class="pair-code">${esc(r.code.slice(0, 3))} ${esc(r.code.slice(3))}</div>
+    <p class="hint center">On your phone open WaveFlow, then Settings, Your PC, and type this code. It works once and expires in ${mins} minutes.</p>`;
+};
+$('#mcpAddBtn').onclick = async () => {
+  const command = $('#mcpCmd').value.trim();
+  if (!command) return toast('Type a command or an https:// URL');
+  if (await mcpAction({ action: 'add', name: $('#mcpName').value.trim(), command })) { $('#mcpCmd').value = ''; $('#mcpName').value = ''; }
+};
 $('#clearChats').onclick = async () => {
   if (!confirm('Delete all chats? This cannot be undone.')) return;
   await DB.clear();
@@ -851,6 +974,13 @@ document.addEventListener('touchend', e => {
 // ---------------------------------------------------------------- boot
 (async () => {
   greet();
+  if (PC) {
+    $('#pcCard').hidden = true;
+    $('#mcpCard').hidden = $('#phoneCard').hidden = false;
+    $('#customKind').hidden = true; // image models run in the phone app only
+    $('#models .hint').textContent = 'Models run privately on this PC, no internet needed once downloaded. Bigger models are smarter but need more RAM, and a graphics card makes them much faster.';
+    window.addEventListener('pcstate', () => { if (isOpen('settings')) renderPcSettings(); });
+  }
   refreshFiles();
   if (model?.type === 'local' && N && !localFiles.has(model.file)) model = null;
   updateModelUI();

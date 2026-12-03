@@ -1,0 +1,16 @@
+{
+  "name": "waveflow-pc",
+  "private": true,
+  "type": "module",
+  "description": "WaveFlow for PC: local models, MCP tools and a link for your phone",
+  "main": "server.mjs",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test test/pc.test.js",
+    "build:win": "node build-win.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "node-llama-cpp": "3.22.4"
+  }
+}

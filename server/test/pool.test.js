@@ -10,12 +10,14 @@ const core = new PoolCore({ all: (q, ...p) => sqlite.prepare(q).all(...p), run: 
 // ---- fake upstream providers ------------------------------------------------------------------
 const badKeys = new Set();
 const seenKeys = [];
+const bodies = []; // upstream request bodies, newest last
 const sse = lines => new Response(lines.join(''), { headers: { 'content-type': 'text/event-stream' } });
 globalThis.fetch = async (input, init = {}) => {
   const url = String(input instanceof Request ? input.url : input);
   const h = new Headers(init.headers || (input instanceof Request ? input.headers : {}));
   const key = h.get('x-api-key') || (h.get('authorization') || '').replace('Bearer ', '');
   seenKeys.push(key);
+  if (init.body) bodies.push(JSON.parse(init.body));
   if (badKeys.has(key)) return Response.json({ error: { message: 'invalid key' } }, { status: 401 });
   if (url === 'https://generativelanguage.googleapis.com/v1beta/openai/models') return Response.json({ data: [{ id: 'models/gemini-test' }] });
   if (url === 'https://api.mistral.ai/v1/models') return Response.json({ detail: 'Invalid API Key' }, { status: 401 });
@@ -113,4 +115,72 @@ test('pool: shared access, daily limit pauses your key, bad keys are retired', a
   // Keys are encrypted at rest.
   const stored = sqlite.prepare('SELECT enc FROM keys').all().map(r => r.enc).join();
   assert.ok(!stored.includes('sk-carol'));
+});
+
+// ---- tool calling and the PC relay -----------------------------------------------------------
+test('tools pass through to OpenAI-style providers and are converted for Anthropic', async () => {
+  const db = new DatabaseSync(':memory:');
+  const c = new PoolCore({ all: (q, ...p) => db.prepare(q).all(...p), run: (q, ...p) => { db.prepare(q).run(...p); } }, {});
+  const u = (await (await c.handle(new Request('https://pool.test/v1/register', { method: 'POST' }))).json()).token;
+  const post = (path, body) => c.handle(new Request('https://pool.test' + path, { method: 'POST', headers: { Authorization: 'Bearer ' + u }, body: JSON.stringify(body) }));
+  await post('/v1/keys', { key: 'sk-tools-0000000000' });
+  await post('/v1/keys', { key: 'sk-ant-tools-0000000' });
+  const tools = [{ type: 'function', function: { name: 'blender__get_scene', description: 'Scene info', parameters: { type: 'object', properties: {} } } }];
+  const messages = [
+    { role: 'system', content: 'Be nice' }, { role: 'user', content: 'What is in my scene?' },
+    { role: 'assistant', content: '', tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'blender__get_scene', arguments: '{"x":1}' }, extra_content: { google: { thought_signature: 'sig' } } }] },
+    { role: 'tool', tool_call_id: 'call_1', content: 'A cube' },
+  ];
+  assert.equal((await post('/v1/chat', { model: 'openai:gpt-test', messages, tools })).status, 200);
+  assert.deepEqual(bodies.at(-1).tools, tools);
+  assert.deepEqual(bodies.at(-1).messages.slice(2), messages.slice(2));
+
+  assert.equal((await post('/v1/chat', { model: 'anthropic:claude-test', messages, tools })).status, 200);
+  const a = bodies.at(-1);
+  assert.deepEqual(a.tools, [{ name: 'blender__get_scene', description: 'Scene info', input_schema: { type: 'object', properties: {} } }]);
+  assert.deepEqual(a.messages, [
+    { role: 'user', content: 'What is in my scene?' },
+    { role: 'assistant', content: [{ type: 'tool_use', id: 'call_1', name: 'blender__get_scene', input: { x: 1 } }] },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'call_1', content: 'A cube' }] },
+  ]);
+});
+
+test('PC link: pair with a one-time code, then calls are relayed to the PC and streamed back', async () => {
+  const db = new DatabaseSync(':memory:');
+  const sockets = new Map();
+  const c = new PoolCore({ all: (q, ...p) => db.prepare(q).all(...p), run: (q, ...p) => { db.prepare(q).run(...p); } }, {}, id => sockets.get(id));
+  const post = (path, body, token) => c.handle(new Request('https://pool.test' + path, { method: 'POST', headers: token ? { Authorization: 'Bearer ' + token } : {}, body: JSON.stringify(body || {}) }));
+
+  const pc = await (await post('/v1/pc/register', { name: 'Gaming PC' })).json();
+  assert.equal((await post('/v1/pc/code', {}, 'wrong')).status, 401);
+  const { code } = await (await post('/v1/pc/code', {}, pc.secret)).json();
+  assert.match(code, /^\d{6}$/);
+  assert.equal((await post('/v1/pc/pair', { code: code === '000000' ? '111111' : '000000' })).status, 400);
+  const phone = await (await post('/v1/pc/pair', { code })).json();
+  assert.equal(phone.name, 'Gaming PC');
+  assert.equal((await post('/v1/pc/pair', { code })).status, 400); // codes work once
+  assert.equal((await post('/v1/pc/call', { method: 'models' }, 'nope')).status, 401);
+  assert.equal((await post('/v1/pc/call', { method: 'models' }, phone.token)).status, 503); // PC offline
+
+  const ws = { sent: [], send(m) { this.sent.push(JSON.parse(m)); } };
+  sockets.set(pc.id, ws);
+  const res = await post('/v1/pc/call', { method: 'chat', payload: { file: 'm.gguf' } }, phone.token);
+  const { id, method, payload } = ws.sent[0];
+  assert.deepEqual({ method, payload }, { method: 'chat', payload: { file: 'm.gguf' } });
+  c.pcMessage(JSON.stringify({ id, ev: ['token', 'Hel'] }));
+  c.pcMessage(JSON.stringify({ id, ev: ['token', 'lo'] }));
+  c.pcMessage(JSON.stringify({ id, ev: ['done', { tps: 9 }], end: true }));
+  assert.equal(await res.text(), '["token","Hel"]\n["token","lo"]\n["done",{"tps":9}]\n');
+
+  // The PC drops mid-answer: the phone gets an error line.
+  const res2 = await post('/v1/pc/call', { method: 'chat' }, phone.token);
+  c.pcGone(ws);
+  assert.match(await res2.text(), /PC disconnected/);
+
+  // The phone stops reading: the PC is told to cancel.
+  const res3 = await post('/v1/pc/call', { method: 'chat' }, phone.token);
+  await res3.body.cancel();
+  c.pcMessage(JSON.stringify({ id: ws.sent.at(-1).id, ev: ['token', 'x'] }));
+  await new Promise(r => setTimeout(r, 10));
+  assert.equal(ws.sent.at(-1).method, 'cancel');
 });

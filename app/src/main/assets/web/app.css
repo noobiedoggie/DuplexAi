@@ -323,3 +323,19 @@ button.dl-ic:active { transform: scale(.92); background: #dfe6f7; }
 
 /* messages fade out under the top bar instead of being cut */
 #thread { -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 18px); mask-image: linear-gradient(to bottom, transparent 0, #000 18px); }
+
+/* PC mode: tool calls, pairing, MCP servers */
+[hidden] { display: none !important; }
+.tools { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.tool-chip { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px 4px 7px; border-radius: 99px; background: var(--bg-tint); color: var(--navy-800); font-size: 12.5px; font-weight: 500; }
+.tool-chip svg { width: 14px; height: 14px; }
+.tool-chip.running { animation: pulse 1.2s ease-in-out infinite; }
+.tool-chip.done svg { color: var(--ok); }
+.tool-chip.error { background: #fdecef; color: var(--danger); }
+@keyframes pulse { 50% { opacity: .55; } }
+.btn-soft { display: inline-flex; align-items: center; gap: 6px; }
+.btn-soft .logo { width: 16px; height: 16px; }
+#mcpCard .row { margin-bottom: 10px; }
+.key-row small.mcp-help { color: var(--text-3); margin-top: 2px; }
+.pair-code { margin: 12px 0 4px; text-align: center; font: 700 34px/1.2 ui-monospace, "SF Mono", Menlo, Consolas, monospace; letter-spacing: .12em; color: var(--navy-900); }
+#pcCode { letter-spacing: .2em; font-variant-numeric: tabular-nums; }
