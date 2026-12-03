@@ -1,0 +1,11 @@
+{
+  "name": "waveflow",
+  "private": true,
+  "description": "Root workspace so Cloudflare can build the pool server (server/) from the repo root",
+  "workspaces": [
+    "server"
+  ],
+  "scripts": {
+    "test": "npm test -w server"
+  }
+}

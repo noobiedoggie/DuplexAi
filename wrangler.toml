@@ -1,5 +1,6 @@
-name = "waveflow-pool"
-main = "src/worker.js"
+# Cloudflare builds from the repo root; the Worker name must match the one in the dashboard.
+name = "duplexai"
+main = "server/src/worker.js"
 compatibility_date = "2026-11-01"
 workers_dev = true
 
