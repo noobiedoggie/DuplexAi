@@ -189,7 +189,7 @@ async function makeImage({ provider, key, model, prompt }) {
 
 // ---------------------------------------------------------------- web search
 const WIKI_HEADERS = { 'User-Agent': 'WaveFlow/1.0 (chat app web search)' }; // Wikipedia answers 403 without one, and Workers send none
-// Filler words dropped when a whole sentence finds nothing. shortcut: English, Spanish, French, Portuguese, Italian
+// Filler words dropped before searching (the whole sentence is the fallback): "who is X" finds X's article. shortcut: English, Spanish, French, Portuguese, Italian
 // and German only; other languages still get the plain search, add their words here if they need the retry.
 const STOP = new Set(`a an the of to in on at for and or with me my you your i is are was what who how why when where which please can could would tell about make create generate draw paint picture image photo show give
 el la los las un una de del que quien quién qué cómo es son por favor dame hazme haz crea genera dibuja imagen foto sobre
@@ -235,8 +235,8 @@ async function wikiSearch(query, lang) {
         return r.ok ? (await r.json()).pages || [] : [];
       } catch { return []; } // e.g. no Wikipedia in that language
     };
-    let pages = await find(query);
-    if (!pages.length && keywords && keywords !== query) pages = await find(keywords);
+    let pages = await find(keywords || query);
+    if (!pages.length && keywords && keywords !== query) pages = await find(query);
     if (!pages.length) continue;
     const intros = await Promise.all(pages.map(async p => {
       const r = await fetch(`${base}/api/rest_v1/page/summary/${encodeURIComponent(p.key)}`, { headers: WIKI_HEADERS }).catch(() => null);
