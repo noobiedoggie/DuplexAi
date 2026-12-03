@@ -324,14 +324,44 @@ function closePanel(id) {
 const openDrawer = () => { renderChatList(); app.classList.add('drawer-open'); };
 const closeDrawer = () => app.classList.remove('drawer-open');
 function openSheet() { refreshFiles(); renderPicker(); $('#picker').classList.add('open'); app.classList.add('sheet-open'); Pool.refresh(); }
-function closeSheet() { $('#picker').classList.remove('open'); app.classList.remove('sheet-open'); }
+function closeSheet() { document.querySelectorAll('.sheet.open').forEach(s => s.classList.remove('open')); app.classList.remove('sheet-open'); }
+
+/** First launch: ask which model to install, recommending the biggest chat model that runs comfortably. */
+function openOnboarding() {
+  S.set('onboarded', true);
+  const fits = CATALOG.filter(m => m.ram <= device.ramGB);
+  const best = [...fits].reverse().find(m => m.kind === 'chat' && m.ram <= device.ramGB * 0.75) || fits[0] || CATALOG[0];
+  $('#onboardHint').textContent = `Models run privately on your phone, even offline. Your phone has ${Math.round(device.ramGB)} GB of RAM. You can add or remove models anytime.`;
+  $('#onboardList').innerHTML = [best, ...fits.filter(m => m !== best)].map(m => `<button class="pick" data-dl="${esc(m.id)}">
+    <span class="pick-ic">${logo(m.name, null, 'i-chip')}</span>
+    <div><b>${esc(m.name)}${m === best ? ' <span class="tag rec">Recommended</span>' : ''}</b><small>${m.size.toFixed(1)} GB · ${esc(m.tags.join(' · '))}</small></div>
+    <span class="dl-ic">${icon('i-down')}</span></button>`).join('');
+  $('#onboard').classList.add('open');
+  app.classList.add('sheet-open');
+}
 
 window.duplexBack = () => {
   for (const id of ['artifact', 'models', 'settings']) if (isOpen(id)) { closePanel(id); return true; }
-  if ($('#picker').classList.contains('open')) { closeSheet(); return true; }
+  if (document.querySelector('.sheet.open')) { closeSheet(); return true; }
   if (app.classList.contains('drawer-open')) { closeDrawer(); return true; }
   return false;
 };
+
+// ---------------------------------------------------------------- brand logos
+// First match wins, so families (gemma, llama…) come before the companies that also host others.
+const LOGOS = [
+  [/claude|anthropic/, 'claude'], [/gemma/, 'google'], [/gemini|imagen|google/, 'gemini'], [/qwen|qwq/, 'qwen'],
+  [/deepseek/, 'deepseek'], [/mistral|mixtral|codestral|ministral|magistral|pixtral|devstral/, 'mistral'],
+  [/llama|meta/, 'meta'], [/grok|x-ai|xai/, 'grok'], [/kimi|moonshot/, 'kimi'], [/glm|zhipu|z-ai/, 'zhipu'],
+  [/\bphi|microsoft/, 'microsoft'], [/nemotron|nvidia/, 'nvidia'], [/cohere|command-/, 'cohere'], [/sonar|perplexity/, 'perplexity'],
+  [/minimax/, 'minimax'], [/sdxs|\bsd[\s_-]|stable|diffusion|sdxl/, 'stability'], [/gpt|dall-e|openai|chatgpt|codex|(^|[\s:/])o\d/, 'openai'],
+];
+const PROVIDER_LOGO = { openai: 'openai', anthropic: 'claude', gemini: 'gemini', mistral: 'mistral', deepseek: 'deepseek', xai: 'grok', groq: 'groq', openrouter: 'openrouter' };
+function logo(text, provider, fallback) {
+  const s = String(text).toLowerCase();
+  const name = LOGOS.find(([re]) => re.test(s))?.[1] || PROVIDER_LOGO[provider];
+  return name ? `<img class="logo" src="logos/${name}.svg" alt="">` : icon(fallback);
+}
 
 // ---------------------------------------------------------------- model picker
 function localChoices() {
@@ -344,7 +374,7 @@ function localChoices() {
 function renderPicker() {
   const q = ($('#pickSearch')?.value || '').toLowerCase();
   const item = c => `<button class="pick${model?.id === c.id ? ' on' : ''}" data-pick="${esc(c.id)}">
-    <span class="pick-ic">${icon(c.kind === 'image' ? 'i-image' : c.type === 'local' ? 'i-chip' : 'i-cloud')}</span>
+    <span class="pick-ic">${logo(c.name + ' ' + c.id, c.provider, c.kind === 'image' ? 'i-image' : c.type === 'local' ? 'i-chip' : 'i-cloud')}</span>
     <div><b>${esc(c.name)}</b><small>${esc(c.sub)}</small></div><span class="tick">${icon('i-check')}</span></button>`;
   const local = localChoices();
   let html = `<div class="pick-group">${icon('i-chip')}On this device</div>`;
@@ -357,7 +387,7 @@ function renderPicker() {
   else if (me.error) html += `<div class="error">${esc(me.error)}</div>`;
   else if (!me.eligible) html += `<div class="notice">${esc(me.reason || 'Add an API key to use shared models.')}<div class="row"><button class="btn-grad btn-sm" data-open="settings">Settings</button></div></div>`;
   else {
-    const api = Pool.models.map(m => ({ id: 'api:' + m.id, name: m.name, kind: m.kind, type: 'api', sub: PROVIDERS[m.provider] + (m.kind === 'image' ? ' · Image' : '') }));
+    const api = Pool.models.map(m => ({ id: 'api:' + m.id, name: m.name, kind: m.kind, type: 'api', provider: m.provider, sub: PROVIDERS[m.provider] + (m.kind === 'image' ? ' · Image' : '') }));
     if (api.length > 8) html += `<div class="card pick-search"><input id="pickSearch" placeholder="Search ${api.length} models" value="${esc(q)}"></div>`;
     html += api.filter(c => !q || c.name.toLowerCase().includes(q) || c.sub.toLowerCase().includes(q)).map(item).join('') || '<div class="empty-list">No models</div>';
   }
@@ -389,7 +419,7 @@ function renderCatalog() {
     else if (d && d.status !== 'failed') actions = `<small>${d.status === 'paused' ? 'Waiting for network…' : `Downloading… ${pct}%`}</small><button class="btn-ghost" data-cancel="${esc(m.file)}">Cancel</button>`;
     else actions = `<small>${d ? 'Download failed' : m.size ? m.size.toFixed(2) + ' GB' : 'Custom'}</small><button class="btn-grad" data-dl="${esc(m.id)}">${icon('i-down')}${d ? 'Retry' : 'Download'}</button>`;
     return `<div class="model-card${have ? ' ready' : ''}">
-      <div class="model-top"><span class="pick-ic">${icon(m.kind === 'image' ? 'i-image' : 'i-chip')}</span>
+      <div class="model-top"><span class="pick-ic">${logo(m.name + ' ' + (m.repo || m.file), null, m.kind === 'image' ? 'i-image' : 'i-chip')}</span>
         <div><b>${esc(m.name)}</b><small>${esc(m.repo || m.url)}</small></div>
         ${m.custom ? `<button class="icon-btn" data-rmcustom="${esc(m.id)}" aria-label="Remove">${icon('i-x')}</button>` : ''}</div>
       <div class="tags">${(m.tags || []).map(t => `<span class="tag">${esc(t)}</span>`).join('')}${m.ram ? `<span class="tag${tight ? ' warn' : ''}">${tight ? 'Needs ' : ''}${m.ram} GB RAM</span>` : ''}</div>
@@ -428,8 +458,8 @@ function renderSettings() {
   $('#usage').innerHTML = usage;
   const label = { active: 'Shared', paused: 'Paused today', invalid: 'Invalid' };
   $('#keyList').innerHTML = (me?.keys || []).map(k => `
-    <div class="key-row"><span class="pick-ic">${icon('i-key')}</span>
-      <div><b>${esc(PROVIDERS[k.provider] || k.provider)}</b><small>•••• ${esc(k.last4)} · ${k.models} models</small></div>
+    <div class="key-row"><span class="pick-ic">${logo(k.provider, k.provider, 'i-key')}</span>
+      <div><b>${esc(PROVIDERS[k.provider] || k.provider)}</b><small>•••• ${esc(k.last4)} · ${k.models} model${k.models === 1 ? '' : 's'}</small></div>
       <span class="pill ${k.status === 'active' ? '' : k.status}">${label[k.status] || k.status}</span>
       <button class="icon-btn" data-delkey="${k.id}" aria-label="Remove key">${icon('i-trash')}</button></div>`).join('')
     || '<p class="hint">No keys yet.</p>';
@@ -680,14 +710,14 @@ document.addEventListener('click', async e => {
   } else if ('copycode' in d) copy(t.closest('.code').querySelector('pre').innerText);
   else if ('saveimg' in d) {
     const m = chat.messages[t.closest('.msg').dataset.i];
-    saveFile(`duplex-${Date.now()}.png`, m.image.split(',')[1]);
+    saveFile(`waveflow-${Date.now()}.png`, m.image.split(',')[1]);
   } else if (d.act === 'copy') copy(stripThinking(chat.messages[t.closest('.msg').dataset.i].content));
   else if (d.act === 'retry' && !busy) { chat.messages.pop(); generate(); }
   else if (d.tab) setArtTab(d.tab);
   else if (d.dl) {
     const m = allLocal().find(x => x.id === d.dl);
     const err = N ? N.download(m.url, m.file) : 'Downloads work in the Android app';
-    if (err) toast(err); else { toast(`Downloading ${m.name}…`); poll(); }
+    if (err) toast(err); else { toast(`Downloading ${m.name}…`); poll(); closeSheet(); }
   } else if (d.cancel) { N?.cancelDownload(d.cancel); poll(); }
   else if (d.delmodel) { if (confirm('Delete this model from your phone?')) N?.deleteFile(d.delmodel); }
   else if (d.use) { const c = localChoices().find(x => x.id === 'local:' + d.use); if (c) { model = c; S.set('model', c); updateModelUI(); closePanel('models'); toast(`Using ${c.name}`); } }
@@ -695,7 +725,8 @@ document.addEventListener('click', async e => {
   else if (d.delkey) {
     try { await Pool.call('/v1/keys/' + d.delkey, { method: 'DELETE' }); toast('Key removed'); } catch (err) { toast(err.message); }
     Pool.refresh();
-  } else if (d.rmatt) { attachments.splice(+d.rmatt, 1); renderAttachments(); }
+  } else if ('skip' in d) closeSheet();
+  else if (d.rmatt) { attachments.splice(+d.rmatt, 1); renderAttachments(); }
 });
 
 $('#sendBtn').onclick = () => busy ? busy.stop() : send($('#input').value);
@@ -742,7 +773,7 @@ $('#keyAdd').onclick = async () => {
   try {
     const r = await Pool.json('/v1/keys', { method: 'POST', body: JSON.stringify({ key, provider: $('#keyProvider').value || undefined }) });
     $('#keyInput').value = '';
-    toast(`${PROVIDERS[r.provider]} key added · ${r.models} models unlocked`);
+    toast(`${PROVIDERS[r.provider]} key added · ${r.models} model${r.models === 1 ? '' : 's'} unlocked`);
     Pool.refresh();
   } catch (err) { toast(err.message); }
   b.disabled = false;
@@ -790,4 +821,5 @@ document.addEventListener('touchend', e => {
   renderThread();
   Pool.refresh();
   if (Object.keys(downloads).length) poll();
+  if (N && !S.get('onboarded') && !localFiles.size && !Object.keys(downloads).length) openOnboarding();
 })();

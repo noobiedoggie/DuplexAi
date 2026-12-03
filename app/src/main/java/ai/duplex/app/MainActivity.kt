@@ -10,6 +10,7 @@ import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
@@ -63,11 +64,13 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        setContentView(web)
+        // A WebView ignores its own padding, so the insets go on a wrapper: the page then really
+        // shrinks below the status bar and above the keyboard.
+        val root = FrameLayout(this).apply { setBackgroundColor(Color.WHITE); addView(web) }
+        setContentView(root)
 
-        // Edge-to-edge: pad for status/nav bars and the keyboard so the composer stays visible.
-        ViewCompat.setOnApplyWindowInsetsListener(web) { v, insets ->
-            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+        ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
             v.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, ime.bottom))
             WindowInsetsCompat.CONSUMED
