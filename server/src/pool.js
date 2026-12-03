@@ -28,6 +28,7 @@ function guessProviders(key) {
   if (key.startsWith('gsk_')) return ['groq'];
   if (key.startsWith('AIza')) return ['gemini'];
   if (key.startsWith('xai-')) return ['xai'];
+  if (key.startsWith('sk-proj-') || key.startsWith('sk-svcacct-')) return ['openai'];
   if (key.startsWith('sk-')) return ['openai', 'deepseek'];
   return ['mistral'];
 }
@@ -314,7 +315,7 @@ export class PoolCore {
           this.db.run('INSERT OR IGNORE INTO keys (user_id, provider, enc, key_hash, last4, models, created) VALUES (?, ?, ?, ?, ?, ?, ?)',
             userId, provider, await this.encrypt(key), keyHash, key.slice(-4), JSON.stringify(models), Date.now());
           return json(200, { provider, models: models.length });
-        } catch (e) { lastErr = e; }
+        } catch (e) { lastErr ??= e; } // report the most likely provider's answer
       }
       return json(400, { error: `The key was rejected (${lastErr?.message || 'unknown error'}).` });
     }

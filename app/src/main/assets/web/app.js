@@ -72,7 +72,7 @@ const DB = (() => {
 // ---------------------------------------------------------------- pool server client
 const PROVIDERS = { openai: 'OpenAI', anthropic: 'Anthropic', gemini: 'Google Gemini', openrouter: 'OpenRouter', groq: 'Groq', mistral: 'Mistral', deepseek: 'DeepSeek', xai: 'xAI' };
 // The shared pool server, built into the app so nobody has to type an address.
-const POOL_URL = '';
+const POOL_URL = 'https://duplexai.noobiedoggie36.workers.dev';
 
 const Pool = {
   me: null,
