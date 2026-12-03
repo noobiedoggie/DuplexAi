@@ -188,9 +188,15 @@ async function makeImage({ provider, key, model, prompt }) {
 }
 
 // ---------------------------------------------------------------- web search
-const WIKI = 'https://en.wikipedia.org';
 const WIKI_HEADERS = { 'User-Agent': 'WaveFlow/1.0 (chat app web search)' }; // Wikipedia answers 403 without one, and Workers send none
-const STOP = new Set('a an the of to in on at for and or with me my you your i is are was what who how why when where which please can could would tell about make create generate draw paint picture image photo show give'.split(' '));
+// Filler words dropped when a whole sentence finds nothing. shortcut: English, Spanish, French, Portuguese, Italian
+// and German only; other languages still get the plain search, add their words here if they need the retry.
+const STOP = new Set(`a an the of to in on at for and or with me my you your i is are was what who how why when where which please can could would tell about make create generate draw paint picture image photo show give
+el la los las un una de del que quien quién qué cómo es son por favor dame hazme haz crea genera dibuja imagen foto sobre
+le les une des du qui quoi est sont sil plaît stp fais moi crée génère dessine
+o os as um uma do da quem é são faz faça cria gera desenha imagem
+il lo gli di che chi è per favore fai disegna immagine
+der die das ein eine einen von wer was ist sind bitte mach erstelle zeichne bild mir`.split(/\s+/));
 
 /** A Gemini model that can ground answers in Google Search. */
 const searchModel = models => (models.find(m => m.id === 'gemini-flash-latest')
@@ -216,23 +222,32 @@ async function googleSearch(key, model, prompt) {
   return sources.length && text ? { text, sources } : null;
 }
 
-/** Wikipedia, for everyone and as the fallback: the intros of the best matching articles. shortcut: English only. */
-async function wikiSearch(query) {
-  const find = async q => {
-    const r = await fetch(`${WIKI}/w/rest.php/v1/search/page?limit=3&q=${encodeURIComponent(q)}`, { headers: WIKI_HEADERS });
-    return r.ok ? (await r.json()).pages || [] : [];
-  };
-  let pages = await find(query);
-  const keywords = query.split(/\s+/).filter(w => !STOP.has(w.toLowerCase().replace(/\W/g, ''))).join(' ');
-  if (!pages.length && keywords && keywords !== query) pages = await find(keywords);
-  const intros = await Promise.all(pages.map(async p => {
-    const r = await fetch(`${WIKI}/api/rest_v1/page/summary/${encodeURIComponent(p.key)}`, { headers: WIKI_HEADERS }).catch(() => null);
-    return r?.ok ? (await r.json()).extract : '';
-  }));
-  return {
-    text: pages.map((p, i) => `${p.title}${p.description ? ` (${p.description})` : ''}: ${intros[i] || ''}`).join('\n\n'),
-    sources: pages.map(p => ({ title: p.title, url: `${WIKI}/wiki/${encodeURIComponent(p.key)}` })),
-  };
+/** Wikipedia, for everyone and as the fallback: the intros of the best matching articles, from the Wikipedia
+ *  in the reader's language (lang like "fr-FR") when it has them, else English. */
+async function wikiSearch(query, lang) {
+  const code = String(lang || '').toLowerCase().split('-')[0].replace(/^nb$/, 'no'); // Norwegian Bokmål's Wikipedia is "no"
+  const keywords = query.split(/\s+/).filter(w => !STOP.has(w.toLowerCase().replace(/[^\p{L}\p{N}]/gu, ''))).join(' ');
+  for (const wiki of new Set([/^[a-z]{2,3}$/.test(code) ? code : 'en', 'en'])) {
+    const base = `https://${wiki}.wikipedia.org`;
+    const find = async q => {
+      try {
+        const r = await fetch(`${base}/w/rest.php/v1/search/page?limit=3&q=${encodeURIComponent(q)}`, { headers: WIKI_HEADERS });
+        return r.ok ? (await r.json()).pages || [] : [];
+      } catch { return []; } // e.g. no Wikipedia in that language
+    };
+    let pages = await find(query);
+    if (!pages.length && keywords && keywords !== query) pages = await find(keywords);
+    if (!pages.length) continue;
+    const intros = await Promise.all(pages.map(async p => {
+      const r = await fetch(`${base}/api/rest_v1/page/summary/${encodeURIComponent(p.key)}`, { headers: WIKI_HEADERS }).catch(() => null);
+      return r?.ok ? (await r.json()).extract : '';
+    }));
+    return {
+      text: pages.map((p, i) => `${p.title}${p.description ? ` (${p.description})` : ''}: ${intros[i] || ''}`).join('\n\n'),
+      sources: pages.map(p => ({ title: p.title, url: `${base}/wiki/${encodeURIComponent(p.key)}` })),
+    };
+  }
+  return { text: '', sources: [] };
 }
 
 // ---------------------------------------------------------------- key value
@@ -570,8 +585,8 @@ export class PoolCore {
       if (gem && this.charge(userId, 1).eligible) {
         const earlier = body.context ? `Earlier message, for context: """${String(body.context).slice(0, 300)}"""\n` : '';
         const prompt = body.image
-          ? `Search the web to find out what the people, characters, places or things in this image request look like, then describe their appearance in under 120 words.\n${earlier}Request: """${query}"""`
-          : `Search the web and write a short factual brief (under 200 words) with what is needed to answer this message: names, numbers, dates, latest news.\n${earlier}Message: """${query}"""`;
+          ? `Search the web to find out what the people, characters, places or things in this image request look like, then describe their appearance in English (image models follow it best), in under 120 words.\n${earlier}Request: """${query}"""`
+          : `Search the web and write a short factual brief (under 200 words) with what is needed to answer this message: names, numbers, dates, latest news. Write it in the language of the message.\n${earlier}Message: """${query}"""`;
         try {
           // Not withPooledKey: a failed search must never retire a key that works for chat.
           const found = await googleSearch(await this.decrypt(gem.enc), searchModel(JSON.parse(gem.models)), prompt);
@@ -579,7 +594,7 @@ export class PoolCore {
         } catch { /* fall back to Wikipedia */ }
         this.refund(userId, 1);
       }
-      return json(200, { engine: 'Wikipedia', ...await wikiSearch(query).catch(() => ({ text: '', sources: [] })) });
+      return json(200, { engine: 'Wikipedia', ...await wikiSearch(query, body.lang).catch(() => ({ text: '', sources: [] })) });
     }
 
     if (route === 'POST /v1/chat' || route === 'POST /v1/images') {

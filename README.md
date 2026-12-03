@@ -59,7 +59,7 @@ How the pool works:
 - A request that fails before any answer arrives doesn't count toward your limit.
 - Answers stream straight from the provider through the server; the app decodes them.
 - Keys worth more give their owner more credits: +1 a day per dollar, up to +500 a key. The worth is the balance where the provider reports one (OpenRouter, DeepSeek), or the spend implied by the account's usage tier (OpenAI, Anthropic: read from the rate-limit headers of a tiny request). Re-checked once a day. Other providers count as $0.
-- Web search (`POST /v1/search`, the Search chip in the app): members get Google results through a pooled Gemini key (Gemini's Google Search grounding, 1 credit). Guests, and any failed Google search, get Wikipedia for free. The results go into the model's instructions with numbered sources; for image models they describe what the subject looks like, so a named character comes out right.
+- Web search (`POST /v1/search`, the Search chip in the app): members get Google results through a pooled Gemini key (Gemini's Google Search grounding, 1 credit). Guests, and any failed Google search, get Wikipedia for free: the Wikipedia in the phone's language first, then English. The results go into the model's instructions with numbered sources; for image models they describe what the subject looks like, so a named character comes out right.
 - Supported providers: OpenAI, Anthropic (official SDK), Google Gemini, OpenRouter, Groq, Mistral, DeepSeek and xAI. The provider is detected from the key's prefix.
 
 Tests: `npm install && npm test` at the repo root. Local run: `npm run dev -w server`.

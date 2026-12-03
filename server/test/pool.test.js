@@ -28,11 +28,14 @@ globalThis.fetch = async (input, init = {}) => {
     return Response.json({ candidates: [{ content: { parts: [{ text: 'A wooden log character holding a bat.' }] },
       groundingMetadata: { groundingChunks: [{ web: { uri: 'https://vertexaisearch.cloud.google.com/r/1', title: 'knowyourmeme.com' } }] } }] });
   }
-  if (url.startsWith('https://en.wikipedia.org/w/rest.php/v1/search/page')) {
+  // English and French Wikipedia find the article only without filler words; there is no "xx" Wikipedia.
+  if (url.startsWith('https://xx.wikipedia.org/')) throw new TypeError('fetch failed');
+  const wiki = url.match(/^https:\/\/(en|fr)\.wikipedia\.org\//)?.[1];
+  if (wiki && url.includes('/w/rest.php/v1/search/page')) {
     const q = new URL(url).searchParams.get('q');
-    return Response.json({ pages: /tung/i.test(q) && !/please/.test(q) ? [{ key: 'Tung_Tung_Tung_Sahur', title: 'Tung Tung Tung Sahur', description: 'AI-generated character' }] : [] });
+    return Response.json({ pages: /tung/i.test(q) && !/please|favor|plaît/.test(q) ? [{ key: 'Tung_Tung_Tung_Sahur', title: 'Tung Tung Tung Sahur', description: wiki === 'fr' ? 'personnage' : 'AI-generated character' }] : [] });
   }
-  if (url === 'https://en.wikipedia.org/api/rest_v1/page/summary/Tung_Tung_Tung_Sahur') return Response.json({ extract: 'An Italian brainrot character.' });
+  if (wiki && url.endsWith('/api/rest_v1/page/summary/Tung_Tung_Tung_Sahur')) return Response.json({ extract: wiki === 'fr' ? 'Un personnage de brainrot italien.' : 'An Italian brainrot character.' });
   if (url === 'https://openrouter.ai/api/v1/key') return Response.json({ data: { limit: null } });
   if (url === 'https://openrouter.ai/api/v1/models') return Response.json({ data: [{ id: 'meta-llama/llama-4-scout:free', name: 'Llama 4 Scout' }] });
   if (url === 'https://openrouter.ai/api/v1/credits') return Response.json({ data: { total_credits: orCredits, total_usage: 20 } });
@@ -250,6 +253,14 @@ test('web search: Google through a pooled Gemini key for members, Wikipedia othe
   assert.equal(wiki.engine, 'Wikipedia');
   assert.deepEqual(wiki.sources, [{ title: 'Tung Tung Tung Sahur', url: 'https://en.wikipedia.org/wiki/Tung_Tung_Tung_Sahur' }]);
   assert.match(wiki.text, /AI-generated character\): An Italian brainrot character/);
+  // In the reader's language when that Wikipedia has it (filler words of their language dropped on the retry)...
+  const fr = await search(guest, { query: "génère une image de tung tung tung sahur s'il te plaît", lang: 'fr-FR' });
+  assert.deepEqual(fr.sources, [{ title: 'Tung Tung Tung Sahur', url: 'https://fr.wikipedia.org/wiki/Tung_Tung_Tung_Sahur' }]);
+  assert.match(fr.text, /personnage\): Un personnage de brainrot italien/);
+  // ...else English, even when that language has no Wikipedia at all.
+  const es = await search(guest, { query: 'dibuja a tung tung tung sahur por favor', lang: 'xx' });
+  assert.equal(es.sources[0].url, 'https://en.wikipedia.org/wiki/Tung_Tung_Tung_Sahur');
+  assert.deepEqual((await search(guest, { query: 'zzz', lang: 'fr' })).sources, []);
 
   const gina = await register();
   assert.equal((await call(gina, 'POST', '/v1/keys', { key: 'AIza-gina-000000000000' })).status, 200);
@@ -257,11 +268,13 @@ test('web search: Google through a pooled Gemini key for members, Wikipedia othe
   assert.equal(g.engine, 'Google');
   assert.equal(g.text, 'A wooden log character holding a bat.');
   assert.equal(seenKeys.at(-1), 'AIza-gina-000000000000'); // her own key, sent as x-goog-api-key
-  assert.match(bodies.at(-1).contents[0].parts[0].text, /what .* look like/);
+  assert.match(bodies.at(-1).contents[0].parts[0].text, /what .* look like.*in English/);
   assert.equal((await (await call(gina, 'GET', '/v1/me')).json()).used, 1);
 
   // Gemini answered without searching: Wikipedia instead, and the credit is refunded.
   assert.equal((await search(gina, { query: 'nothing to find' })).engine, 'Wikipedia');
   assert.equal((await (await call(gina, 'GET', '/v1/me')).json()).used, 1);
   assert.equal((await call(gina, 'POST', '/v1/search', { query: ' ' })).status, 400);
+  await search(gina, { query: 'quién ganó ayer' });
+  assert.match(bodies.at(-1).contents[0].parts[0].text, /in the language of the message/);
 });

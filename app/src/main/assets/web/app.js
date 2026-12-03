@@ -771,7 +771,7 @@ async function generate() {
       view.status('Searching the web…');
       web = await Pool.json('/v1/search', {
         method: 'POST', signal: ctrl.signal,
-        body: JSON.stringify({ query: asked.at(-1).content, context: asked.at(-2)?.content, image: m.kind === 'image' }),
+        body: JSON.stringify({ query: asked.at(-1).content, context: asked.at(-2)?.content, image: m.kind === 'image', lang: navigator.language }),
       }).catch(e => { if (e.name === 'AbortError') throw e; return null; }); // no search, still answer
       if (web?.sources?.length) Object.assign(msg, { sources: web.sources, engine: web.engine }); else web = null;
       view.status('');
