@@ -34,14 +34,16 @@ Requirements: JDK 17+, Android SDK 36, NDK 28.2.13676358 and CMake 3.31.6. The b
 ## The pool server
 
 The shared key pool needs one server that holds the encrypted keys and counts daily limits. It's a
-Cloudflare Worker (`server/`): free, no credit card, always on. Its address is built into the app
+Cloudflare Worker (`server/`, configured by `wrangler.toml` at the repo root): free, no credit card, always on. Its address is built into the app
 (`POOL_URL` in `app/src/main/assets/web/app.js`), so members never type an address.
 
 **Deploy it (once):** open this link, sign in to Cloudflare (or create a free account), and confirm:
 
-https://deploy.workers.cloudflare.com/?url=https://github.com/noobiedoggie/DuplexAi/tree/claude/duplex-ai-app-local-api-antp58/server
+https://deploy.workers.cloudflare.com/?url=https://github.com/noobiedoggie/DuplexAi
 
-You get an address like `https://waveflow-pool.<your-name>.workers.dev`. Put it in `POOL_URL` and rebuild the APK.
+Or connect the repo in the Cloudflare dashboard (Workers & Pages → Create → Import a repository) with the default settings. The Worker name must match `name` in `wrangler.toml`.
+
+You get an address like `https://duplexai.<your-name>.workers.dev`. Put it in `POOL_URL` and rebuild the APK.
 
 | Setting (Worker variables) | Default | Meaning |
 |---|---|---|
@@ -57,7 +59,7 @@ How the pool works:
 - Answers stream straight from the provider through the server; the app decodes them.
 - Supported providers: OpenAI, Anthropic (official SDK), Google Gemini, OpenRouter, Groq, Mistral, DeepSeek and xAI. The provider is detected from the key's prefix.
 
-Tests: `cd server && npm install && npm test`. Local run: `npm run dev`.
+Tests: `npm install && npm test` at the repo root. Local run: `npm run dev -w server`.
 
 > **Heads-up:** most providers' terms forbid sharing API keys with other people. Run a pool only with people whose usage you're willing to answer for.
 
