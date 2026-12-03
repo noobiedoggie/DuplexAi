@@ -107,7 +107,7 @@ class Bridge(private val activity: Activity, private val web: WebView) {
         dm.enqueue(
             DownloadManager.Request(Uri.parse(url))
                 .setTitle(file)
-                .setDescription("Duplex model")
+                .setDescription("WaveFlow model")
                 .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
                 .setDestinationInExternalFilesDir(activity, null, "models/$file")
         )
@@ -207,18 +207,18 @@ class Bridge(private val activity: Activity, private val web: WebView) {
 
     // ---- files the user downloads from chats --------------------------------------------------
 
-    /** Saves to Downloads/Duplex. Returns the visible path, or "error:<message>". */
+    /** Saves to Downloads/WaveFlow. Returns the visible path, or "error:<message>". */
     @JavascriptInterface
     fun saveFile(name: String, mime: String, base64: String): String = try {
         val values = ContentValues().apply {
             put(MediaStore.Downloads.DISPLAY_NAME, name)
             put(MediaStore.Downloads.MIME_TYPE, mime.ifBlank { "application/octet-stream" })
-            put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Duplex")
+            put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/WaveFlow")
         }
         val uri = activity.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
             ?: error("Storage unavailable")
         activity.contentResolver.openOutputStream(uri)!!.use { it.write(Base64.decode(base64, Base64.DEFAULT)) }
-        "Download/Duplex/$name"
+        "Download/WaveFlow/$name"
     } catch (t: Throwable) {
         "error:" + (t.message ?: "Could not save file")
     }

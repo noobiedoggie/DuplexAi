@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Shared API-key pool for the Duplex app",
+  "description": "Shared API-key pool for the WaveFlow app",
   "main": "server.js",
   "engines": { "node": ">=22.5" },
   "scripts": {

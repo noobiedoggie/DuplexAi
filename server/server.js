@@ -1,4 +1,4 @@
-// Duplex pool server: members add API keys, every member with a working key can use every
+// WaveFlow pool server: members add API keys, every member with a working key can use every
 // model behind every pooled key, up to DAILY_LIMIT requests per UTC day. Hitting the limit
 // pauses the member's own keys for everyone and blocks them from the pool until midnight UTC.
 import http from 'node:http';
@@ -305,7 +305,7 @@ async function handle(req, res) {
   const url = new URL(req.url, 'http://x');
   const route = `${req.method} ${url.pathname}`;
   if (req.method === 'OPTIONS') { res.writeHead(204, CORS); return res.end(); }
-  if (route === 'GET /' || route === 'GET /health') return send(res, 200, { ok: true, name: 'duplex-pool', limit: DAILY_LIMIT });
+  if (route === 'GET /' || route === 'GET /health') return send(res, 200, { ok: true, name: 'waveflow-pool', limit: DAILY_LIMIT });
 
   if (route === 'POST /v1/register') {
     const token = crypto.randomBytes(32).toString('base64url');
@@ -407,5 +407,5 @@ export function createServer() {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const port = Number(process.env.PORT) || 8787;
-  createServer().listen(port, () => console.log(`duplex-pool listening on :${port} (daily limit ${DAILY_LIMIT})`));
+  createServer().listen(port, () => console.log(`waveflow-pool listening on :${port} (daily limit ${DAILY_LIMIT})`));
 }

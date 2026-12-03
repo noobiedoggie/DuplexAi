@@ -1,15 +1,15 @@
-# Duplex
+# WaveFlow
 
 An Android AI chat app in the style of Claude: white and navy, smooth and minimal. It has two kinds of models:
 
 - **On-device models** you download inside the app. They run offline on the phone: chat and coding LLMs through llama.cpp, image generation through stable-diffusion.cpp.
 - **A shared API key pool.** Paste an API key in Settings and it joins the pool. You can then use every model behind every member's key, up to a daily limit. When you hit the limit, your key leaves the pool and you lose access to all pooled keys (yours included) until midnight UTC.
 
-When a model writes a file (HTML, React, SVG, Markdown, JavaScript, Python), Duplex shows it as an artifact card. You can run it live inside the app, read the code, copy it or download it to `Download/Duplex`.
+When a model writes a file (HTML, React, SVG, Markdown, JavaScript, Python), WaveFlow shows it as an artifact card. You can run it live inside the app, read the code, copy it or download it to `Download/WaveFlow`.
 
 ## Install
 
-Grab `app-release.apk` (arm64 phones, Android 10+) and open it on your phone. You'll need to allow installs from your browser or file manager.
+Grab `WaveFlow.apk` (arm64 phones, Android 10+) and open it on your phone. You'll need to allow installs from your browser or file manager.
 
 The APK is signed with a debug key. If a later version is signed with a different key, Android won't update over it: uninstall first.
 
@@ -37,8 +37,8 @@ The app talks to one pool server that you and your friends share. The server nee
 
 ```sh
 cd server
-docker build -t duplex-pool .
-docker run -d -p 8787:8787 -v duplex-data:/app/data -e DAILY_LIMIT=50 duplex-pool
+docker build -t waveflow-pool .
+docker run -d -p 8787:8787 -v waveflow-data:/app/data -e DAILY_LIMIT=50 waveflow-pool
 ```
 
 Put it behind any https reverse proxy (Caddy, nginx, a Fly.io or Render deployment). Then paste its address in **Settings → Pool server** on every phone.

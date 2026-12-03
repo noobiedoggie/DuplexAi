@@ -12,7 +12,7 @@ const S = {
   set(k, v) { try { localStorage.setItem('duplex.' + k, JSON.stringify(v)); } catch { /* private mode */ } },
 };
 
-const SYSTEM = `You are Duplex, a helpful assistant and expert software engineer. Be clear and concise and use Markdown.
+const SYSTEM = `You are WaveFlow, a helpful assistant and expert software engineer. Be clear and concise and use Markdown.
 When you write a complete file (web page, React component, script, SVG...), put the whole file in ONE fenced code block and write the file name after the language, like \`\`\`html index.html
 Make web pages a single self-contained HTML file with inline CSS and JS. Write React components as one file with a default export; Tailwind CSS classes are available. Python runs in the browser with Pyodide, so avoid input() and local files.`;
 
@@ -352,7 +352,7 @@ function renderPicker() {
     : `<div class="notice">No on-device models yet. Download one to chat offline.<div class="row"><button class="btn-grad btn-sm" data-open="models">Browse models</button></div></div>`;
   html += `<div class="pick-group">${icon('i-cloud')}Shared API</div>`;
   const me = Pool.me;
-  if (!Pool.url()) html += `<div class="notice">Connect a Duplex pool server in Settings, then add your API key to unlock shared models.<div class="row"><button class="btn-grad btn-sm" data-open="settings">Open settings</button></div></div>`;
+  if (!Pool.url()) html += `<div class="notice">Connect a WaveFlow pool server in Settings, then add your API key to unlock shared models.<div class="row"><button class="btn-grad btn-sm" data-open="settings">Open settings</button></div></div>`;
   else if (!me) html += `<div class="notice">${statusHTML('Loading shared models…')}</div>`;
   else if (me.error) html += `<div class="error">${esc(me.error)}</div>`;
   else if (!me.eligible) html += `<div class="notice">${esc(me.reason || 'Add an API key to use shared models.')}<div class="row"><button class="btn-grad btn-sm" data-open="settings">Settings</button></div></div>`;
@@ -378,7 +378,7 @@ function choose(id) {
 // ---------------------------------------------------------------- models page
 function renderCatalog() {
   if (!isOpen('models')) return;
-  $('#deviceInfo').textContent = N ? `${device.ramGB.toFixed(1)} GB RAM · ${device.freeGB.toFixed(1)} GB free` : 'Open Duplex on your phone to download models';
+  $('#deviceInfo').textContent = N ? `${device.ramGB.toFixed(1)} GB RAM · ${device.freeGB.toFixed(1)} GB free` : 'Open WaveFlow on your phone to download models';
   $('#catalog').innerHTML = allLocal().map(m => {
     const have = localFiles.has(m.file);
     const d = downloads[m.file];
@@ -582,7 +582,7 @@ async function send(text) {
   if ((!text && !attachments.length) || busy) return;
   if (!model) { toast('Choose a model first'); openSheet(); return; }
   if (model.type === 'local' && !localFiles.has(model.file) && N) { refreshFiles(); if (!localFiles.has(model.file)) { toast('That model is not downloaded'); openPanel('models'); return; } }
-  if (model.type === 'local' && !N) { toast('On-device models run in the Duplex Android app'); return; }
+  if (model.type === 'local' && !N) { toast('On-device models run in the WaveFlow Android app'); return; }
   if (!chat) { chat = { id: uid(), title: '', messages: [], created: Date.now() }; chats.unshift(chat); }
   chat.messages.push({ role: 'user', content: text, files: attachments });
   if (!chat.title) chat.title = (text || attachments[0]?.name || 'New chat').slice(0, 60);
