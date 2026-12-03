@@ -17,6 +17,8 @@ globalThis.fetch = async (input, init = {}) => {
   const key = h.get('x-api-key') || (h.get('authorization') || '').replace('Bearer ', '');
   seenKeys.push(key);
   if (badKeys.has(key)) return Response.json({ error: { message: 'invalid key' } }, { status: 401 });
+  if (url === 'https://generativelanguage.googleapis.com/v1beta/openai/models') return Response.json({ data: [{ id: 'models/gemini-test' }] });
+  if (url === 'https://api.mistral.ai/v1/models') return Response.json({ detail: 'Invalid API Key' }, { status: 401 });
   if (url === 'https://api.openai.com/v1/models') return Response.json({ data: [{ id: 'gpt-test' }, { id: 'text-embedding-3' }, { id: 'gpt-image-1' }] });
   if (url === 'https://api.openai.com/v1/chat/completions') {
     return sse(['data: {"choices":[{"delta":{"content":"Hel"}}]}\n\n', 'data: {"choices":[{"delta":{"content":"lo"}}]}\n\n', 'data: [DONE]\n\n']);
@@ -98,8 +100,15 @@ test('pool: shared access, daily limit pauses your key, bad keys are retired', a
 
   // Rejected keys are never stored.
   badKeys.add('sk-bad-00000000000');
-  assert.equal((await call(carol, 'POST', '/v1/keys', { key: 'sk-bad-00000000000', provider: 'openai' })).status, 400);
+  const bad = await call(carol, 'POST', '/v1/keys', { key: 'sk-bad-00000000000', provider: 'openai' });
+  assert.equal(bad.status, 400);
+  assert.equal((await bad.json()).error, 'OpenAI rejected this key (401: invalid key).');
   assert.equal((await (await call(carol, 'GET', '/v1/me')).json()).keys.length, 1);
+
+  // New-style Gemini keys (AQ.) go to Google; unknown formats name the provider that refused them.
+  const dave = await register();
+  assert.deepEqual(await (await call(dave, 'POST', '/v1/keys', { key: 'AQ.gemini-key-000000' })).json(), { provider: 'gemini', models: 1 });
+  assert.equal((await (await call(dave, 'POST', '/v1/keys', { key: 'unknownformat000000' })).json()).error, 'Mistral rejected this key (401: Invalid API Key).');
 
   // Keys are encrypted at rest.
   const stored = sqlite.prepare('SELECT enc FROM keys').all().map(r => r.enc).join();

@@ -21,12 +21,13 @@ export const PROVIDERS = {
   deepseek: 'https://api.deepseek.com/v1',
   xai: 'https://api.x.ai/v1',
 };
+const NAMES = { openai: 'OpenAI', anthropic: 'Anthropic', gemini: 'Google Gemini', openrouter: 'OpenRouter', groq: 'Groq', mistral: 'Mistral', deepseek: 'DeepSeek', xai: 'xAI' };
 
 function guessProviders(key) {
   if (key.startsWith('sk-ant-')) return ['anthropic'];
   if (key.startsWith('sk-or-')) return ['openrouter'];
   if (key.startsWith('gsk_')) return ['groq'];
-  if (key.startsWith('AIza')) return ['gemini'];
+  if (key.startsWith('AIza') || key.startsWith('AQ.')) return ['gemini']; // AI Studio issues AQ. keys since mid-2026
   if (key.startsWith('xai-')) return ['xai'];
   if (key.startsWith('sk-proj-') || key.startsWith('sk-svcacct-')) return ['openai'];
   if (key.startsWith('sk-')) return ['openai', 'deepseek'];
@@ -46,7 +47,7 @@ class HttpError extends Error {
 }
 async function upstreamError(res) {
   let msg = await res.text().catch(() => '');
-  try { const j = JSON.parse(msg); msg = j.error?.message || j.message || msg; } catch { /* plain text */ }
+  try { const j = [JSON.parse(msg)].flat()[0]; msg = j.error?.message || j.message || j.detail || msg; } catch { /* plain text */ } // Gemini wraps errors in an array, Mistral uses detail
   return new HttpError(res.status, `${res.status}: ${String(msg).slice(0, 300)}`);
 }
 function anthropicError(e) {
@@ -307,7 +308,7 @@ export class PoolCore {
       const keyHash = await sha(key);
       if (this.db.all('SELECT id FROM keys WHERE key_hash = ?', keyHash).length) return json(409, { error: 'This key is already in the pool.' });
       if (wanted && !(wanted in PROVIDERS)) return json(400, { error: 'Unknown provider.' });
-      let lastErr;
+      let firstErr, firstProvider;
       for (const provider of wanted ? [wanted] : guessProviders(key)) {
         try {
           const models = await listModels(provider, key);
@@ -315,9 +316,9 @@ export class PoolCore {
           this.db.run('INSERT OR IGNORE INTO keys (user_id, provider, enc, key_hash, last4, models, created) VALUES (?, ?, ?, ?, ?, ?, ?)',
             userId, provider, await this.encrypt(key), keyHash, key.slice(-4), JSON.stringify(models), Date.now());
           return json(200, { provider, models: models.length });
-        } catch (e) { lastErr ??= e; } // report the most likely provider's answer
+        } catch (e) { if (!firstErr) { firstErr = e; firstProvider = provider; } } // report the most likely provider's answer
       }
-      return json(400, { error: `The key was rejected (${lastErr?.message || 'unknown error'}).` });
+      return json(400, { error: `${NAMES[firstProvider]} rejected this key (${firstErr.message}).` });
     }
 
     const delKey = url.pathname.match(/^\/v1\/keys\/(\d+)$/);
