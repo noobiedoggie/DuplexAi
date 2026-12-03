@@ -48,7 +48,7 @@ You get an address like `https://duplexai.<your-name>.workers.dev`. Put it in `P
 
 | Setting (Worker variables) | Default | Meaning |
 |---|---|---|
-| `DAILY_LIMIT` | `50` | Requests per member per UTC day, counting chat and images |
+| `DAILY_LIMIT` | `100` | Credits per member per UTC day. A message uses 1 (light models: mini, flash, haiku, Groq, DeepSeek), 3 (standard) or 10 (Opus, `-pro`, o1); an image uses 5 |
 | `POOL_SECRET` | none | Optional secret to encrypt keys with. Without it, the key is generated and stored next to the data. |
 
 How the pool works:

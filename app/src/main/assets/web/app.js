@@ -452,7 +452,8 @@ function renderPicker() {
   else if (me.error) html += `<div class="error">${esc(me.error)}</div>`;
   else if (!me.eligible) html += `<div class="notice">${esc(me.reason || 'Add an API key to use shared models.')}<div class="row"><button class="btn-grad btn-sm" data-open="settings">Settings</button></div></div>`;
   else {
-    const api = Pool.models.map(m => ({ id: 'api:' + m.id, name: m.name, kind: m.kind, type: 'api', provider: m.provider, sub: PROVIDERS[m.provider] + (m.kind === 'image' ? ' · Image' : '') }));
+    const api = Pool.models.map(m => ({ id: 'api:' + m.id, name: m.name, kind: m.kind, type: 'api', provider: m.provider,
+      sub: PROVIDERS[m.provider] + (m.kind === 'image' ? ' · Image' : '') + (m.cost ? ` · ${m.cost} credit${m.cost === 1 ? '' : 's'}` : '') }));
     if (api.length > 8) html += `<div class="card pick-search"><input id="pickSearch" placeholder="Search ${api.length} models" value="${esc(q)}"></div>`;
     html += api.filter(c => !q || c.name.toLowerCase().includes(q) || c.sub.toLowerCase().includes(q)).map(item).join('') || '<div class="empty-list">No models</div>';
   }
@@ -531,7 +532,7 @@ function renderSettings() {
     const pct = Math.min(100, 100 * me.used / me.limit);
     const hrs = Math.max(0, Math.ceil((me.resetsAt - Date.now()) / 3600e3));
     usage = `<div class="meter"><i style="width:${pct}%"></i></div>
-      <div class="usage-line"><span>${me.used} / ${me.limit} requests today</span><span>resets in ${hrs} h</span></div>
+      <div class="usage-line"><span>${me.used} / ${me.limit} credits used today</span><span>resets in ${hrs} h</span></div>
       ${me.pool ? `<div class="pool-stat">${icon('i-cloud')}${me.pool.members} member${me.pool.members === 1 ? '' : 's'} sharing ${me.pool.keys} key${me.pool.keys === 1 ? '' : 's'}</div>` : ''}
       ${me.eligible ? '' : `<p style="margin-top:10px"><b>${esc(me.reason || '')}</b></p>`}`;
   }

@@ -1,11 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { PoolCore } from '../src/pool.js';
+import { PoolCore, modelCost } from '../src/pool.js';
 
 // Same shape as the Durable Object adapter in src/worker.js.
 const sqlite = new DatabaseSync(':memory:');
-const core = new PoolCore({ all: (q, ...p) => sqlite.prepare(q).all(...p), run: (q, ...p) => { sqlite.prepare(q).run(...p); } }, { DAILY_LIMIT: '3' });
+const core = new PoolCore({ all: (q, ...p) => sqlite.prepare(q).all(...p), run: (q, ...p) => { sqlite.prepare(q).run(...p); } }, { DAILY_LIMIT: '9' });
 
 // ---- fake upstream providers ------------------------------------------------------------------
 const badKeys = new Set();
@@ -66,8 +66,8 @@ test('pool: shared access, daily limit pauses your key, bad keys are retired', a
 
   // Bob pools an Anthropic key and can now use Alice's OpenAI model, and vice versa.
   assert.equal((await call(bob, 'POST', '/v1/keys', { key: 'sk-ant-bob-000000000' })).status, 200);
-  const ids = (await (await call(bob, 'GET', '/v1/models')).json()).models.map(m => m.id);
-  assert.deepEqual(ids.sort(), ['anthropic:claude-test', 'openai:gpt-image-1', 'openai:gpt-test']);
+  const models = (await (await call(bob, 'GET', '/v1/models')).json()).models;
+  assert.deepEqual(models.map(m => `${m.id}=${m.cost}`).sort(), ['anthropic:claude-test=3', 'openai:gpt-image-1=5', 'openai:gpt-test=3']);
   assert.deepEqual((await (await call(bob, 'GET', '/v1/me')).json()).pool, { members: 2, keys: 2 });
 
   const r1 = await chat(bob, 'openai:gpt-test'); // the provider's stream is passed through untouched
@@ -78,16 +78,20 @@ test('pool: shared access, daily limit pauses your key, bad keys are retired', a
   assert.match(r2.raw, /text_delta.*Bonjour/);
   assert.equal(seenKeys.at(-1), 'sk-ant-bob-000000000');
 
-  // Bob uses up his 3 requests: his key leaves the pool and he is locked out of everything.
+  // Bob uses up his 9 credits (3 per message): his key leaves the pool and he is locked out of everything.
+  // On the way, an image (5 credits) is refused while he has only 3 left.
   await chat(bob, 'openai:gpt-test');
+  const img = await call(bob, 'POST', '/v1/images', { model: 'openai:gpt-image-1', prompt: 'a wave' });
+  assert.equal(img.status, 403);
+  assert.match((await img.json()).error, /uses 5 credits and you have 3 left/);
   await chat(bob, 'openai:gpt-test');
   const me = await (await call(bob, 'GET', '/v1/me')).json();
-  assert.equal(me.used, 3);
+  assert.equal(me.used, 9);
   assert.equal(me.eligible, false);
   assert.equal(me.keys[0].status, 'paused');
   assert.equal((await chat(bob, 'anthropic:claude-test')).status, 403);
   assert.equal((await chat(alice, 'anthropic:claude-test')).status, 404); // Bob's key is out of the pool
-  assert.equal((await (await call(alice, 'GET', '/v1/me')).json()).used, 1); // the failed request was refunded
+  assert.equal((await (await call(alice, 'GET', '/v1/me')).json()).used, 3); // the failed request was refunded
 
   // Carol adds a second OpenAI key. Alice's key gets revoked upstream: her request (own key first)
   // retires it and falls over to Carol's, and from then on she is out of the pool.
@@ -183,4 +187,21 @@ test('PC link: pair with a one-time code, then calls are relayed to the PC and s
   c.pcMessage(JSON.stringify({ id: ws.sent.at(-1).id, ev: ['token', 'x'] }));
   await new Promise(r => setTimeout(r, 10));
   assert.equal(ws.sent.at(-1).method, 'cancel');
+});
+
+test('bigger models use more credits', () => {
+  const cost = (p, id, kind) => modelCost(p, id, kind);
+  assert.equal(cost('anthropic', 'claude-haiku-4-5'), 1);
+  assert.equal(cost('gemini', 'gemini-3-flash'), 1);
+  assert.equal(cost('openai', 'gpt-5.5-mini'), 1);
+  assert.equal(cost('openai', 'o1-mini'), 1);
+  assert.equal(cost('groq', 'llama-3.3-70b-versatile'), 1);
+  assert.equal(cost('openrouter', 'meta-llama/llama-4-scout:free'), 1);
+  assert.equal(cost('anthropic', 'claude-sonnet-5'), 3);
+  assert.equal(cost('openai', 'gpt-5.5'), 3);
+  assert.equal(cost('gemini', 'gemini-3-pro'), 3);
+  assert.equal(cost('anthropic', 'claude-opus-5-5'), 10);
+  assert.equal(cost('openai', 'gpt-5.5-pro'), 10);
+  assert.equal(cost('openai', 'o1'), 10);
+  assert.equal(cost('openai', 'gpt-image-2', 'image'), 5);
 });

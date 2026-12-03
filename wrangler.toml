@@ -5,7 +5,7 @@ compatibility_date = "2026-11-01"
 workers_dev = true
 
 [vars]
-DAILY_LIMIT = "50"
+DAILY_LIMIT = "100"
 
 [[durable_objects.bindings]]
 name = "POOL"

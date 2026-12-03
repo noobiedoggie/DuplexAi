@@ -1,5 +1,6 @@
 // WaveFlow pool: members add API keys, every member with a working key can use every model behind
-// every pooled key, up to DAILY_LIMIT requests per UTC day. Hitting the limit pauses the member's
+// every pooled key, up to DAILY_LIMIT credits per UTC day (bigger models use more credits per
+// request, see modelCost). Hitting the limit pauses the member's
 // own keys for everyone and blocks them from the pool until midnight UTC.
 //
 // Web-standard APIs only (fetch, Request/Response, WebCrypto), so the same code runs in the
@@ -8,6 +9,15 @@
 import Anthropic from '@anthropic-ai/sdk';
 
 const MAX_KEYS_PER_USER = 10;
+
+/** Credits one request uses: roughly what the model costs the key owners, next to a small fast model. */
+export function modelCost(provider, id, kind) {
+  const m = String(id).toLowerCase();
+  if (kind === 'image') return 5;
+  if (provider === 'groq' || /:free\b|\bmini\b|nano|flash|haiku|lite|small|tiny|gemma|ministral|deepseek|\b\d{1,2}(\.\d)?b\b/.test(m)) return 1;
+  if (/opus|\bo1\b|o3-pro|gpt-[\d.]+-pro|-heavy|ultra|deep-research/.test(m)) return 10;
+  return 3;
+}
 const MAX_BODY = 2_000_000;
 
 // ---------------------------------------------------------------- providers
@@ -208,7 +218,7 @@ export class PoolCore {
     this.pcSocket = pcSocket;
     this.calls = new Map(); // relayed phone -> PC calls in flight: id -> { writer, ws }
     this.pairFails = { minute: 0, n: 0 };
-    this.limit = Number(env.DAILY_LIMIT) || 50;
+    this.limit = Number(env.DAILY_LIMIT) || 100;
     this.secret = env.POOL_SECRET;
     db.run('CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)');
     db.run('CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, token_hash TEXT UNIQUE NOT NULL, day TEXT, used INTEGER NOT NULL DEFAULT 0, created INTEGER)');
@@ -328,16 +338,19 @@ export class PoolCore {
     const keys = this.keysOf(u.id);
     if (!keys.length) return { eligible: false, reason: 'Add an API key to join the pool and unlock shared models.' };
     if (!keys.some(k => k.status === 'active')) return { eligible: false, reason: 'Your API key stopped working. Add a valid key to use shared models.' };
-    if (this.exhausted(u)) return { eligible: false, reason: `You reached today's limit of ${this.limit} requests. Your key is out of the pool and shared models unlock again at midnight UTC.` };
+    if (this.exhausted(u)) return { eligible: false, reason: `You used all ${this.limit} of today's credits. Your key is out of the pool and shared models unlock again at midnight UTC.` };
     return { eligible: true };
   }
-  /** Atomic check-and-count: returns the eligibility verdict and charges one request if allowed. */
-  charge(userId) {
-    const elig = this.eligibility(this.user(userId));
-    if (elig.eligible) this.db.run('UPDATE users SET used = CASE WHEN day = ? THEN used + 1 ELSE 1 END, day = ? WHERE id = ?', today(), today(), userId);
+  /** Atomic check-and-count: returns the eligibility verdict and charges `cost` credits if allowed. */
+  charge(userId, cost) {
+    const u = this.user(userId);
+    const elig = this.eligibility(u);
+    const left = this.limit - this.usedToday(u);
+    if (elig.eligible && cost > left) return { eligible: false, reason: `This model uses ${cost} credits and you have ${left} left today. Pick a lighter model, or wait for midnight UTC.` };
+    if (elig.eligible) this.db.run('UPDATE users SET used = CASE WHEN day = ? THEN used + ? ELSE ? END, day = ? WHERE id = ?', today(), cost, cost, today(), userId);
     return elig;
   }
-  refund(userId) { this.db.run('UPDATE users SET used = MAX(0, used - 1) WHERE id = ? AND day = ?', userId, today()); }
+  refund(userId, cost) { this.db.run('UPDATE users SET used = MAX(0, used - ?) WHERE id = ? AND day = ?', cost, userId, today()); }
 
   /** Runs fn with pooled keys until one works: own keys first, then others at random. Bad keys are retired. */
   async withPooledKey(userId, modelRef, fn) {
@@ -440,7 +453,7 @@ export class PoolCore {
       for (const k of this.poolKeys()) {
         for (const m of JSON.parse(k.models)) {
           const id = `${k.provider}:${m.id}`;
-          if (!seen.has(id)) seen.set(id, { id, name: m.name, kind: m.kind, provider: k.provider });
+          if (!seen.has(id)) seen.set(id, { id, name: m.name, kind: m.kind, provider: k.provider, cost: modelCost(k.provider, m.id, m.kind) });
         }
       }
       return json(200, { models: [...seen.values()].sort((a, b) => a.provider.localeCompare(b.provider) || a.name.localeCompare(b.name)) });
@@ -448,7 +461,9 @@ export class PoolCore {
 
     if (route === 'POST /v1/chat' || route === 'POST /v1/images') {
       const body = await readJson(req);
-      const elig = this.charge(userId); // counted up front so parallel requests can't overshoot the limit
+      const ref = String(body.model || '');
+      const cost = modelCost(ref.slice(0, ref.indexOf(':')), ref.slice(ref.indexOf(':') + 1), route === 'POST /v1/images' ? 'image' : 'chat');
+      const elig = this.charge(userId, cost); // counted up front so parallel requests can't overshoot the limit
       if (!elig.eligible) return json(403, { error: elig.reason });
       try {
         if (route === 'POST /v1/images') {
@@ -461,7 +476,7 @@ export class PoolCore {
         const up = await this.withPooledKey(userId, body.model, k => (k.provider === 'anthropic' ? openAnthropic : openOpenAI)({ ...k, messages, tools }));
         return new Response(up.body, { headers: { ...CORS, 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' } });
       } catch (e) {
-        this.refund(userId); // nothing was delivered, don't charge the member
+        this.refund(userId, cost); // nothing was delivered, don't charge the member
         throw e;
       }
     }
