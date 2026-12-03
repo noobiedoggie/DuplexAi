@@ -48,7 +48,7 @@ You get an address like `https://duplexai.<your-name>.workers.dev`. Put it in `P
 
 | Setting (Worker variables) | Default | Meaning |
 |---|---|---|
-| `DAILY_LIMIT` | `100` | Credits per member per UTC day. A message uses 1 (light models: mini, flash, haiku, Groq, DeepSeek), 3 (standard) or 10 (Opus, `-pro`, o1); an image uses 5 |
+| `DAILY_LIMIT` | `100` | Base credits per member per UTC day. A message uses 1 (light models: mini, flash, haiku, Groq, DeepSeek), 3 (standard) or 10 (Opus, `-pro`, o1); an image uses 5; a Google search uses 1 |
 | `POOL_SECRET` | none | Optional secret to encrypt keys with. Without it, the key is generated and stored next to the data. |
 
 How the pool works:
@@ -58,6 +58,8 @@ How the pool works:
 - A key the provider rejects (401/402/403) is marked invalid. A rate-limited or failing key (429/5xx) is skipped, and the request moves on to the next key.
 - A request that fails before any answer arrives doesn't count toward your limit.
 - Answers stream straight from the provider through the server; the app decodes them.
+- Keys worth more give their owner more credits: +1 a day per dollar, up to +500 a key. The worth is the balance where the provider reports one (OpenRouter, DeepSeek), or the spend implied by the account's usage tier (OpenAI, Anthropic: read from the rate-limit headers of a tiny request). Re-checked once a day. Other providers count as $0.
+- Web search (`POST /v1/search`, the Search chip in the app): members get Google results through a pooled Gemini key (Gemini's Google Search grounding, 1 credit). Guests, and any failed Google search, get Wikipedia for free. The results go into the model's instructions with numbered sources; for image models they describe what the subject looks like, so a named character comes out right.
 - Supported providers: OpenAI, Anthropic (official SDK), Google Gemini, OpenRouter, Groq, Mistral, DeepSeek and xAI. The provider is detected from the key's prefix.
 
 Tests: `npm install && npm test` at the repo root. Local run: `npm run dev -w server`.

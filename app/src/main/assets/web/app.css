@@ -339,3 +339,8 @@ button.dl-ic:active { transform: scale(.92); background: #dfe6f7; }
 .key-row small.mcp-help { color: var(--text-3); margin-top: 2px; }
 .pair-code { margin: 12px 0 4px; text-align: center; font: 700 34px/1.2 ui-monospace, "SF Mono", Menlo, Consolas, monospace; letter-spacing: .12em; color: var(--navy-900); }
 #pcCode { letter-spacing: .2em; font-variant-numeric: tabular-nums; }
+.sources { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; font-size: 12.5px; color: var(--text-3); }
+.sources > svg { width: 15px; height: 15px; }
+.sources > span { margin-right: 2px; }
+.sources a { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 3px 10px; border-radius: 99px; background: var(--bg-tint); color: var(--navy-800); text-decoration: none; }
+.sources a:active { background: #dfe6f7; }

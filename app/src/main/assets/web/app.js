@@ -242,6 +242,8 @@ marked.use({
   },
 });
 const sanitize = html => DOMPurify.sanitize(html, { ADD_TAGS: ['use'], ADD_ATTR: ['href'] });
+// Links open outside the app (on the PC a plain link would replace the WaveFlow window).
+DOMPurify.addHook('afterSanitizeAttributes', n => { if (n.tagName === 'A' && /^https?:/i.test(n.getAttribute('href') || '')) { n.target = '_blank'; n.rel = 'noopener'; } });
 
 function renderMarkdown(text, msg, streaming) {
   let html = '';
@@ -261,13 +263,25 @@ function renderMarkdown(text, msg, streaming) {
 const statusHTML = s => `<div class="status-line"><span class="dots"><i></i><i></i><i></i></span>${esc(s || '')}</div>`;
 
 const TOOL_IC = { running: 'i-tool', done: 'i-check', error: 'i-x' };
+const hostOf = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return ''; } };
+function toolChips(tools) {
+  const groups = new Map(); // the same tool called again shows once, with a count
+  for (const t of tools) {
+    const k = t.server + '·' + t.name;
+    const g = groups.get(k) || { ...t, count: 0 };
+    groups.set(k, { ...g, state: t.state === 'running' || g.state === 'running' ? 'running' : t.state === 'error' ? 'error' : g.state === 'error' ? 'error' : t.state, count: g.count + 1 });
+  }
+  return [...groups.values()].map(t => `<span class="tool-chip ${t.state}">${icon(TOOL_IC[t.state] || 'i-tool')}${esc(t.server)} · ${esc(t.name)}${t.count > 1 ? ` ×${t.count}` : ''}</span>`).join('');
+}
 function messageBody(m) {
   let html = '';
-  if (m.tools?.length) html += `<div class="tools">${m.tools.map(t => `<span class="tool-chip ${t.state}">${icon(TOOL_IC[t.state] || 'i-tool')}${esc(t.server)} · ${esc(t.name)}</span>`).join('')}</div>`;
+  if (m.tools?.length) html += `<div class="tools">${toolChips(m.tools)}</div>`;
   if (m.image) html += `<div class="gen-image"><img src="${m.image}" alt="Generated image"><button data-saveimg aria-label="Download">${icon('i-down')}</button></div>`;
   else if (m.content) html += renderMarkdown(m.content, m, !m.done);
   else if (!m.done && m.progress) html += `<div class="img-progress">${esc(m.progress)}</div>`;
   else if (!m.done) html += statusHTML(m.status);
+  if (m.sources?.length) html += `<div class="sources">${icon('i-globe')}<span>${esc(m.engine || 'Web')}</span>${m.sources.slice(0, 6).map((s, i) =>
+    `<a href="${esc(/^https?:/i.test(s.url) ? s.url : '#')}" target="_blank" rel="noopener" title="${esc(s.title)}">${i + 1} · ${esc(/\./.test(s.title) || !hostOf(s.url).endsWith('google.com') ? s.title : hostOf(s.url))}</a>`).join('')}</div>`;
   if (m.error) html += `<div class="error">${esc(m.error)}</div>`;
   return html;
 }
@@ -340,6 +354,7 @@ function updateModelUI() {
   const ln = model && logoName(model.name + ' ' + model.id, model.provider);
   $('#modelLogo').innerHTML = ln ? `<img class="logo" src="logos/${ln}.svg" alt="">` : '';
   $('#thinkBtn').hidden = !(model && (model.type === 'local' || model.type === 'pc') && model.kind === 'chat');
+  $('#searchBtn').hidden = !model || (model.kind === 'image' && model.type === 'local'); // small on-device image models can't use it
   $('#input').placeholder = model?.kind === 'image' ? 'Describe an image…' : 'How can I help you today?';
 }
 
@@ -533,6 +548,7 @@ function renderSettings() {
     const hrs = Math.max(0, Math.ceil((me.resetsAt - Date.now()) / 3600e3));
     usage = `<div class="meter"><i style="width:${pct}%"></i></div>
       <div class="usage-line"><span>${me.used} / ${me.limit} credits used today</span><span>resets in ${hrs} h</span></div>
+      ${me.limit > me.base ? `<div class="usage-line"><span>${me.base} base + ${me.limit - me.base} from your keys</span></div>` : ''}
       ${me.pool ? `<div class="pool-stat">${icon('i-cloud')}${me.pool.members} member${me.pool.members === 1 ? '' : 's'} sharing ${me.pool.keys} key${me.pool.keys === 1 ? '' : 's'}</div>` : ''}
       ${me.eligible ? '' : `<p style="margin-top:10px"><b>${esc(me.reason || '')}</b></p>`}`;
   }
@@ -540,7 +556,7 @@ function renderSettings() {
   const label = { active: 'Shared', paused: 'Paused today', invalid: 'Invalid' };
   $('#keyList').innerHTML = (me?.keys || []).map(k => `
     <div class="key-row"><span class="pick-ic">${logo(k.provider, k.provider, 'i-key')}</span>
-      <div><b>${esc(PROVIDERS[k.provider] || k.provider)}</b><small>•••• ${esc(k.last4)} · ${k.models} model${k.models === 1 ? '' : 's'}</small></div>
+      <div><b>${esc(PROVIDERS[k.provider] || k.provider)}</b><small>•••• ${esc(k.last4)} · ${k.models} model${k.models === 1 ? '' : 's'}${k.bonus ? ` · +${k.bonus} credits a day` : ''}${k.value ? ` (${esc(k.value)})` : ''}</small></div>
       <span class="pill ${k.status === 'active' ? '' : k.status}">${label[k.status] || k.status}</span>
       <button class="icon-btn" data-delkey="${k.id}" aria-label="Remove key">${icon('i-trash')}</button></div>`).join('')
     || '<p class="hint">No keys yet.</p>';
@@ -678,7 +694,8 @@ async function saveChat() {
 }
 
 const stripThinking = s => s.replace(/^\s*<think>[\s\S]*?(<\/think>|$)\s*/, '');
-function buildHistory(m) {
+const webBlock = (web, max) => web ? `\n\nWeb search results (${web.engine}) for the user's latest message. Use them when they help, and cite them like [1].\n\n${web.text.slice(0, max)}\n\n${web.sources.map((s, i) => `[${i + 1}] ${s.title}`).join('\n')}` : '';
+function buildHistory(m, web) {
   const msgs = chat.messages.filter(x => !x.error && !x.image && (x.content || x.files?.length)).map(x => ({
     role: x.role,
     content: x.role === 'user'
@@ -694,7 +711,7 @@ function buildHistory(m) {
     msgs.splice(0, Math.min(start, msgs.length - 1)); // always keep the newest message
     if (msgs.length > 1 && msgs[0].role === 'assistant') msgs.shift(); // templates expect a user turn first
   }
-  return [{ role: 'system', content: SYSTEM }, ...msgs];
+  return [{ role: 'system', content: SYSTEM + webBlock(web, m.type === 'local' && !PC ? 1500 : 6000) }, ...msgs];
 }
 
 async function readLines(res, onLine) {
@@ -748,8 +765,20 @@ async function generate() {
   busy = { stop: () => { ctrl.abort(); N?.stop(); } };
   setSending(true);
   try {
+    let web = null;
+    const asked = chat.messages.filter(x => x.role === 'user');
+    if (S.get('search', true) && !(m.kind === 'image' && m.type === 'local') && asked.at(-1).content.trim()) {
+      view.status('Searching the web…');
+      web = await Pool.json('/v1/search', {
+        method: 'POST', signal: ctrl.signal,
+        body: JSON.stringify({ query: asked.at(-1).content, context: asked.at(-2)?.content, image: m.kind === 'image' }),
+      }).catch(e => { if (e.name === 'AbortError') throw e; return null; }); // no search, still answer
+      if (web?.sources?.length) Object.assign(msg, { sources: web.sources, engine: web.engine }); else web = null;
+      view.status('');
+    }
     if (m.kind === 'image') {
-      const prompt = chat.messages.filter(x => x.role === 'user').at(-1).content;
+      const asked1 = asked.at(-1).content;
+      const prompt = web ? `${asked1}\n\nAbout the subject, from a web search: ${web.text.slice(0, 700)}` : asked1;
       if (m.type === 'local') {
         msg.image = await nativeCall('image', { file: m.file, prompt, steps: m.steps || 4, cfg: m.cfg || 1, sampler: m.sampler || 'euler_a' },
           { status: view.status, progress: view.progress });
@@ -759,21 +788,21 @@ async function generate() {
       }
     } else if (m.type === 'local') {
       msg.stats = await nativeCall('chat', {
-        file: m.file, ctx: S.get('ctx', CTX), messages: buildHistory(m),
+        file: m.file, ctx: S.get('ctx', CTX), messages: buildHistory(m, web),
         maxTokens: 4096, temperature: S.get('temp', 0.7), thinking: S.get('think', false),
       }, { token: view.append, status: view.status, tool: view.tool });
     } else if (m.type === 'pc') {
       msg.stats = await PCLink.call('chat', {
-        file: m.file, ctx: 16384, messages: buildHistory(m),
+        file: m.file, ctx: 16384, messages: buildHistory(m, web),
         maxTokens: 4096, temperature: S.get('temp', 0.7), thinking: S.get('think', false),
       }, { token: view.append, status: view.status, tool: view.tool }, ctrl.signal);
     } else if (PC) {
       // On the PC, shared API models run through the local server so they can use the connected MCP tools.
-      await nativeCall('chat', { api: m.id.slice(4), poolToken: await Pool.token(), messages: buildHistory(m) },
+      await nativeCall('chat', { api: m.id.slice(4), poolToken: await Pool.token(), messages: buildHistory(m, web) },
         { token: view.append, status: view.status, tool: view.tool });
       Pool.refresh();
     } else {
-      const res = await Pool.call('/v1/chat', { method: 'POST', body: JSON.stringify({ model: m.id.slice(4), messages: buildHistory(m) }), signal: ctrl.signal });
+      const res = await Pool.call('/v1/chat', { method: 'POST', body: JSON.stringify({ model: m.id.slice(4), messages: buildHistory(m, web) }), signal: ctrl.signal });
       // The server passes the provider's stream through: Anthropic events or OpenAI-style chunks.
       const anthropic = m.id.startsWith('api:anthropic:');
       let thinking = false;
@@ -881,6 +910,7 @@ $('#newChatTop').onclick = newChat;
 $('#modelPill').onclick = openSheet;
 $('#searchChats').addEventListener('input', renderChatList);
 $('#pickerList').addEventListener('input', e => { if (e.target.id === 'pickSearch') renderPicker(); });
+$('#searchBtn').onclick = () => { const on = !S.get('search', true); S.set('search', on); $('#searchBtn').setAttribute('aria-pressed', on); };
 $('#thinkBtn').onclick = () => { const on = !S.get('think', false); S.set('think', on); $('#thinkBtn').setAttribute('aria-pressed', on); };
 $('#artCopy').onclick = () => currentArt && copy(currentArt.code);
 $('#artDownload').onclick = () => currentArt && saveFile(currentArt.name, b64utf8(currentArt.code));
@@ -908,7 +938,7 @@ $('#keyAdd').onclick = async () => {
     const r = await Pool.json('/v1/keys', { method: 'POST', body: JSON.stringify({ key }) });
     $('#keyInput').value = '';
     haptic();
-    toast(`${PROVIDERS[r.provider]} key added · ${r.models} model${r.models === 1 ? '' : 's'} unlocked`);
+    toast(`${PROVIDERS[r.provider]} key added · ${r.models} model${r.models === 1 ? '' : 's'} unlocked${r.bonus ? ` · +${r.bonus} credits a day` : ''}`);
     Pool.refresh();
   } catch (err) { toast(err.message); }
   b.disabled = false;
@@ -986,6 +1016,7 @@ document.addEventListener('touchend', e => {
   if (model?.type === 'local' && N && !localFiles.has(model.file)) model = null;
   updateModelUI();
   $('#thinkBtn').setAttribute('aria-pressed', S.get('think', false));
+  $('#searchBtn').setAttribute('aria-pressed', S.get('search', true));
   chats = ((await DB.all().catch(() => [])) || []).sort((a, b) => b.updated - a.updated);
   renderChatList();
   renderThread();

@@ -187,6 +187,93 @@ async function makeImage({ provider, key, model, prompt }) {
   throw new HttpError(502, 'The provider returned no image');
 }
 
+// ---------------------------------------------------------------- web search
+const WIKI = 'https://en.wikipedia.org';
+const WIKI_HEADERS = { 'Api-User-Agent': 'WaveFlow/1.0 (chat app web search)' };
+const STOP = new Set('a an the of to in on at for and or with me my you your i is are was what who how why when where which please can could would tell about make create generate draw paint picture image photo show give'.split(' '));
+
+/** A Gemini model that can ground answers in Google Search. */
+const searchModel = models => (models.find(m => m.id === 'gemini-flash-latest')
+  || models.find(m => /flash/.test(m.id) && !/image|tts|live|audio|preview|exp/.test(m.id))
+  || models.find(m => /flash/.test(m.id) && !/image|tts|live|audio/.test(m.id)))?.id;
+
+/** Google Search through Gemini's grounding tool. Returns null when Gemini answered without searching. */
+async function googleSearch(key, model, prompt) {
+  const send = auth => fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+    method: 'POST',
+    headers: { ...auth, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: prompt }] }], tools: [{ google_search: {} }] }),
+  });
+  // AIza keys go in x-goog-api-key, the newer AQ. keys as a bearer token; try the other way if refused.
+  const [first, second] = key.startsWith('AIza') ? [{ 'x-goog-api-key': key }, { Authorization: `Bearer ${key}` }] : [{ Authorization: `Bearer ${key}` }, { 'x-goog-api-key': key }];
+  let res = await send(first);
+  if (res.status === 401 || res.status === 403) res = await send(second);
+  if (!res.ok) throw await upstreamError(res);
+  const c = (await res.json()).candidates?.[0];
+  const sources = (c?.groundingMetadata?.groundingChunks || []).map(g => g.web).filter(w => /^https?:/.test(w?.uri || ''))
+    .map(w => ({ title: w.title || new URL(w.uri).hostname, url: w.uri }));
+  const text = (c?.content?.parts || []).map(p => p.text || '').join('').trim();
+  return sources.length && text ? { text, sources } : null;
+}
+
+/** Wikipedia, for everyone and as the fallback: the intros of the best matching articles. shortcut: English only. */
+async function wikiSearch(query) {
+  const find = async q => {
+    const r = await fetch(`${WIKI}/w/rest.php/v1/search/page?limit=3&q=${encodeURIComponent(q)}`, { headers: WIKI_HEADERS });
+    return r.ok ? (await r.json()).pages || [] : [];
+  };
+  let pages = await find(query);
+  const keywords = query.split(/\s+/).filter(w => !STOP.has(w.toLowerCase().replace(/\W/g, ''))).join(' ');
+  if (!pages.length && keywords && keywords !== query) pages = await find(keywords);
+  const intros = await Promise.all(pages.map(async p => {
+    const r = await fetch(`${WIKI}/api/rest_v1/page/summary/${encodeURIComponent(p.key)}`, { headers: WIKI_HEADERS }).catch(() => null);
+    return r?.ok ? (await r.json()).extract : '';
+  }));
+  return {
+    text: pages.map((p, i) => `${p.title}${p.description ? ` (${p.description})` : ''}: ${intros[i] || ''}`).join('\n\n'),
+    sources: pages.map(p => ({ title: p.title, url: `${WIKI}/wiki/${encodeURIComponent(p.key)}` })),
+  };
+}
+
+// ---------------------------------------------------------------- key value
+// A key adds +1 daily credit per dollar it is worth, up to +500: its balance where the provider reports
+// one (OpenRouter, DeepSeek), otherwise what its usage tier means was spent (OpenAI, Anthropic, read from
+// rate-limit headers on a 1-token request). shortcut: other providers count as $0 until they expose a balance.
+const OPENAI_TIERS = [[50e6, 1000, 5], [7e6, 250, 4], [3e6, 100, 3], [1e6, 50, 2], [0, 5, 1]]; // [tokens/min of a mini model, $, tier]
+const ANTHROPIC_TIERS = [[1.8e6, 400, 4], [700e3, 200, 3], [200e3, 40, 2], [0, 5, 1]]; // [input tokens/min, $, tier]
+export async function keyValue(provider, key, models) {
+  const worth = (usd, value) => ({ bonus: Math.min(500, Math.max(0, Math.round(usd))), value });
+  const balance = usd => worth(usd, `$${Math.max(0, Math.round(usd))} balance`);
+  const tier = (table, perMin) => { const [, usd, t] = table.find(([min]) => perMin >= min); return worth(usd, `Tier ${t}`); };
+  const pick = re => (models.find(m => m.kind === 'chat' && re.test(m.id)) || models.find(m => m.kind === 'chat'))?.id;
+  const auth = { Authorization: `Bearer ${key}` };
+  try {
+    if (provider === 'openrouter') {
+      const c = await fetch(PROVIDERS.openrouter + '/credits', { headers: auth });
+      if (c.ok) { const d = (await c.json()).data || {}; return balance(d.total_credits - d.total_usage); }
+      const k = (await (await fetch(PROVIDERS.openrouter + '/key', { headers: auth })).json()).data || {};
+      if (k.limit_remaining != null) return balance(k.limit_remaining);
+    } else if (provider === 'deepseek') {
+      const infos = (await (await fetch('https://api.deepseek.com/user/balance', { headers: auth })).json()).balance_infos || [];
+      const b = infos.find(i => i.currency === 'USD') || infos.find(i => i.currency === 'CNY');
+      if (b) return balance(Number(b.total_balance) / (b.currency === 'CNY' ? 7.2 : 1));
+    } else if (provider === 'openai') {
+      const r = await fetch(PROVIDERS.openai + '/chat/completions', {
+        method: 'POST', headers: { ...auth, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: pick(/nano|mini/), messages: [{ role: 'user', content: 'Hi' }], max_completion_tokens: 16 }),
+      });
+      const tpm = Number(r.headers.get('x-ratelimit-limit-tokens'));
+      if (r.ok && tpm) return tier(OPENAI_TIERS, tpm);
+    } else if (provider === 'anthropic') {
+      const r = await new Anthropic({ apiKey: key, maxRetries: 0 }).messages
+        .create({ model: pick(/haiku/), max_tokens: 1, messages: [{ role: 'user', content: 'Hi' }] }).asResponse();
+      const itpm = Number(r.headers.get('anthropic-ratelimit-input-tokens-limit'));
+      if (itpm) return tier(ANTHROPIC_TIERS, itpm);
+    }
+  } catch { /* a key we can't value counts as $0 */ }
+  return { bonus: 0, value: null };
+}
+
 // ---------------------------------------------------------------- HTTP helpers
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -224,6 +311,9 @@ export class PoolCore {
     db.run('CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, token_hash TEXT UNIQUE NOT NULL, day TEXT, used INTEGER NOT NULL DEFAULT 0, created INTEGER)');
     db.run(`CREATE TABLE IF NOT EXISTS keys (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, provider TEXT NOT NULL,
       enc TEXT NOT NULL, key_hash TEXT UNIQUE NOT NULL, last4 TEXT, models TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active', created INTEGER)`);
+    for (const col of ['bonus INTEGER NOT NULL DEFAULT 0', 'value TEXT', 'valued_on TEXT']) {
+      try { db.run(`ALTER TABLE keys ADD COLUMN ${col}`); } catch { /* added on an earlier start */ }
+    }
     db.run('CREATE TABLE IF NOT EXISTS pcs (id TEXT PRIMARY KEY, secret_hash TEXT UNIQUE NOT NULL, name TEXT, code TEXT, code_expires INTEGER, created INTEGER)');
     db.run('CREATE TABLE IF NOT EXISTS pc_links (token_hash TEXT PRIMARY KEY, pc_id TEXT NOT NULL, created INTEGER)');
   }
@@ -327,25 +417,34 @@ export class PoolCore {
   // --- quota
   user(id) { return this.db.all('SELECT * FROM users WHERE id = ?', id)[0]; }
   usedToday(u) { return u.day === today() ? u.used : 0; }
-  exhausted(u) { return this.usedToday(u) >= this.limit; }
+  /** Today's credits: the base allowance plus what the member's working keys are worth. */
+  limitOf(userId) { return this.limit + this.db.all("SELECT COALESCE(SUM(bonus), 0) AS b FROM keys WHERE user_id = ? AND status = 'active'", userId)[0].b; }
+  exhausted(u) { return this.usedToday(u) >= this.limitOf(u.id); }
+  /** Re-values the member's keys once a day (balances go down as they are spent). */
+  async valueKeys(userId) {
+    await Promise.all(this.keysOf(userId).filter(k => k.status === 'active' && k.valued_on !== today()).map(async k => {
+      const v = await keyValue(k.provider, await this.decrypt(k.enc), JSON.parse(k.models));
+      this.db.run('UPDATE keys SET bonus = ?, value = ?, valued_on = ? WHERE id = ?', v.bonus, v.value, today(), k.id);
+    }));
+  }
   keysOf(userId) { return this.db.all('SELECT * FROM keys WHERE user_id = ? ORDER BY id', userId); }
   /** Keys that currently serve the pool: valid and owned by a member still under today's limit. */
   poolKeys() {
     return this.db.all("SELECT k.*, u.day AS u_day, u.used AS u_used FROM keys k JOIN users u ON u.id = k.user_id WHERE k.status = 'active'")
-      .filter(k => !this.exhausted({ day: k.u_day, used: k.u_used }));
+      .filter(k => !this.exhausted({ id: k.user_id, day: k.u_day, used: k.u_used }));
   }
   eligibility(u) {
     const keys = this.keysOf(u.id);
     if (!keys.length) return { eligible: false, reason: 'Add an API key to join the pool and unlock shared models.' };
     if (!keys.some(k => k.status === 'active')) return { eligible: false, reason: 'Your API key stopped working. Add a valid key to use shared models.' };
-    if (this.exhausted(u)) return { eligible: false, reason: `You used all ${this.limit} of today's credits. Your key is out of the pool and shared models unlock again at midnight UTC.` };
+    if (this.exhausted(u)) return { eligible: false, reason: `You used all ${this.limitOf(u.id)} of today's credits. Your key is out of the pool and shared models unlock again at midnight UTC.` };
     return { eligible: true };
   }
   /** Atomic check-and-count: returns the eligibility verdict and charges `cost` credits if allowed. */
   charge(userId, cost) {
     const u = this.user(userId);
     const elig = this.eligibility(u);
-    const left = this.limit - this.usedToday(u);
+    const left = this.limitOf(userId) - this.usedToday(u);
     if (elig.eligible && cost > left) return { eligible: false, reason: `This model uses ${cost} credits and you have ${left} left today. Pick a lighter model, or wait for midnight UTC.` };
     if (elig.eligible) this.db.run('UPDATE users SET used = CASE WHEN day = ? THEN used + ? ELSE ? END, day = ? WHERE id = ?', today(), cost, cost, today(), userId);
     return elig;
@@ -381,10 +480,10 @@ export class PoolCore {
     const paused = this.exhausted(u);
     const active = this.poolKeys();
     return {
-      used: this.usedToday(u), limit: this.limit, resetsAt: resetsAt(), ...this.eligibility(u),
+      used: this.usedToday(u), limit: this.limitOf(u.id), base: this.limit, resetsAt: resetsAt(), ...this.eligibility(u),
       pool: { members: new Set(active.map(k => k.user_id)).size, keys: active.length },
       keys: this.keysOf(u.id).map(k => ({
-        id: k.id, provider: k.provider, last4: k.last4, models: JSON.parse(k.models).length,
+        id: k.id, provider: k.provider, last4: k.last4, models: JSON.parse(k.models).length, bonus: k.status === 'invalid' ? 0 : k.bonus, value: k.value,
         status: k.status === 'invalid' ? 'invalid' : paused ? 'paused' : 'active',
       })),
     };
@@ -417,7 +516,7 @@ export class PoolCore {
     if (!found) return json(401, { error: 'Unknown device. Reopen the app to register again.' });
     const userId = found.id;
 
-    if (route === 'GET /v1/me') return json(200, this.me(this.user(userId)));
+    if (route === 'GET /v1/me') { await this.valueKeys(userId); return json(200, this.me(this.user(userId))); }
 
     if (route === 'POST /v1/keys') {
       const { key: raw, provider: wanted } = await readJson(req);
@@ -434,7 +533,9 @@ export class PoolCore {
           if (!models.length) throw new HttpError(400, 'This key has no usable models.');
           this.db.run('INSERT OR IGNORE INTO keys (user_id, provider, enc, key_hash, last4, models, created) VALUES (?, ?, ?, ?, ?, ?, ?)',
             userId, provider, await this.encrypt(key), keyHash, key.slice(-4), JSON.stringify(models), Date.now());
-          return json(200, { provider, models: models.length });
+          await this.valueKeys(userId);
+          const added = this.db.all('SELECT bonus, value FROM keys WHERE key_hash = ?', keyHash)[0];
+          return json(200, { provider, models: models.length, bonus: added.bonus, value: added.value });
         } catch (e) { if (!firstErr) { firstErr = e; firstProvider = provider; } } // report the most likely provider's answer
       }
       return json(400, { error: `${NAMES[firstProvider]} rejected this key (${firstErr.message}).` });
@@ -457,6 +558,28 @@ export class PoolCore {
         }
       }
       return json(200, { models: [...seen.values()].sort((a, b) => a.provider.localeCompare(b.provider) || a.name.localeCompare(b.name)) });
+    }
+
+    if (route === 'POST /v1/search') {
+      const body = await readJson(req);
+      const query = String(body.query || '').trim().slice(0, 400);
+      if (!query) return json(400, { error: 'Nothing to search for.' });
+      // Google (through a pooled Gemini key, 1 credit) for members; Wikipedia for everyone else and as the fallback.
+      const gems = this.poolKeys().filter(k => k.provider === 'gemini' && searchModel(JSON.parse(k.models)));
+      const gem = gems.find(k => k.user_id === userId) || gems[Math.floor(Math.random() * gems.length)];
+      if (gem && this.charge(userId, 1).eligible) {
+        const earlier = body.context ? `Earlier message, for context: """${String(body.context).slice(0, 300)}"""\n` : '';
+        const prompt = body.image
+          ? `Search the web to find out what the people, characters, places or things in this image request look like, then describe their appearance in under 120 words.\n${earlier}Request: """${query}"""`
+          : `Search the web and write a short factual brief (under 200 words) with what is needed to answer this message: names, numbers, dates, latest news.\n${earlier}Message: """${query}"""`;
+        try {
+          // Not withPooledKey: a failed search must never retire a key that works for chat.
+          const found = await googleSearch(await this.decrypt(gem.enc), searchModel(JSON.parse(gem.models)), prompt);
+          if (found) return json(200, { engine: 'Google', ...found });
+        } catch { /* fall back to Wikipedia */ }
+        this.refund(userId, 1);
+      }
+      return json(200, { engine: 'Wikipedia', ...await wikiSearch(query).catch(() => ({ text: '', sources: [] })) });
     }
 
     if (route === 'POST /v1/chat' || route === 'POST /v1/images') {

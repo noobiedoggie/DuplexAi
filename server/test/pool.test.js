@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { PoolCore, modelCost } from '../src/pool.js';
 
+let orCredits = 320; // OpenRouter credits bought, for the key-value test
+
 // Same shape as the Durable Object adapter in src/worker.js.
 const sqlite = new DatabaseSync(':memory:');
 const core = new PoolCore({ all: (q, ...p) => sqlite.prepare(q).all(...p), run: (q, ...p) => { sqlite.prepare(q).run(...p); } }, { DAILY_LIMIT: '9' });
@@ -15,14 +17,29 @@ const sse = lines => new Response(lines.join(''), { headers: { 'content-type': '
 globalThis.fetch = async (input, init = {}) => {
   const url = String(input instanceof Request ? input.url : input);
   const h = new Headers(init.headers || (input instanceof Request ? input.headers : {}));
-  const key = h.get('x-api-key') || (h.get('authorization') || '').replace('Bearer ', '');
+  const key = h.get('x-api-key') || h.get('x-goog-api-key') || (h.get('authorization') || '').replace('Bearer ', '');
   seenKeys.push(key);
   if (init.body) bodies.push(JSON.parse(init.body));
   if (badKeys.has(key)) return Response.json({ error: { message: 'invalid key' } }, { status: 401 });
-  if (url === 'https://generativelanguage.googleapis.com/v1beta/openai/models') return Response.json({ data: [{ id: 'models/gemini-test' }] });
+  if (url === 'https://generativelanguage.googleapis.com/v1beta/openai/models') return Response.json({ data: [{ id: 'models/gemini-3-flash' }] });
+  if (url === 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash:generateContent') {
+    const prompt = JSON.parse(init.body).contents[0].parts[0].text;
+    if (/nothing to find/.test(prompt)) return Response.json({ candidates: [{ content: { parts: [{ text: 'Hi!' }] } }] }); // answered without searching
+    return Response.json({ candidates: [{ content: { parts: [{ text: 'A wooden log character holding a bat.' }] },
+      groundingMetadata: { groundingChunks: [{ web: { uri: 'https://vertexaisearch.cloud.google.com/r/1', title: 'knowyourmeme.com' } }] } }] });
+  }
+  if (url.startsWith('https://en.wikipedia.org/w/rest.php/v1/search/page')) {
+    const q = new URL(url).searchParams.get('q');
+    return Response.json({ pages: /tung/i.test(q) && !/please/.test(q) ? [{ key: 'Tung_Tung_Tung_Sahur', title: 'Tung Tung Tung Sahur', description: 'AI-generated character' }] : [] });
+  }
+  if (url === 'https://en.wikipedia.org/api/rest_v1/page/summary/Tung_Tung_Tung_Sahur') return Response.json({ extract: 'An Italian brainrot character.' });
+  if (url === 'https://openrouter.ai/api/v1/key') return Response.json({ data: { limit: null } });
+  if (url === 'https://openrouter.ai/api/v1/models') return Response.json({ data: [{ id: 'meta-llama/llama-4-scout:free', name: 'Llama 4 Scout' }] });
+  if (url === 'https://openrouter.ai/api/v1/credits') return Response.json({ data: { total_credits: orCredits, total_usage: 20 } });
   if (url === 'https://api.mistral.ai/v1/models') return Response.json({ detail: 'Invalid API Key' }, { status: 401 });
   if (url === 'https://api.openai.com/v1/models') return Response.json({ data: [{ id: 'gpt-test' }, { id: 'text-embedding-3' }, { id: 'gpt-image-1' }] });
   if (url === 'https://api.openai.com/v1/chat/completions') {
+    if (!JSON.parse(init.body).stream) return Response.json({}, { headers: key.includes('rich') ? { 'x-ratelimit-limit-tokens': '10000000' } : {} }); // value probe
     return sse(['data: {"choices":[{"delta":{"content":"Hel"}}]}\n\n', 'data: {"choices":[{"delta":{"content":"lo"}}]}\n\n', 'data: [DONE]\n\n']);
   }
   if (url.startsWith('https://api.anthropic.com/v1/models')) {
@@ -30,6 +47,10 @@ globalThis.fetch = async (input, init = {}) => {
   }
   if (url.startsWith('https://api.anthropic.com/v1/messages')) {
     const body = JSON.parse(init.body);
+    if (!body.stream) { // value probe
+      return Response.json({ id: 'm', type: 'message', role: 'assistant', content: [], model: body.model, stop_reason: 'end_turn', usage: { input_tokens: 1, output_tokens: 1 } },
+        { headers: key.includes('rich') ? { 'anthropic-ratelimit-input-tokens-limit': '1000000' } : {} });
+    }
     assert.equal(body.max_tokens, 1000);
     assert.equal(body.system, 'Be nice');
     assert.equal(body.stream, true);
@@ -61,7 +82,7 @@ test('pool: shared access, daily limit pauses your key, bad keys are retired', a
   assert.equal((await call(null, 'GET', '/v1/me')).status, 401);
 
   // Alice pools an OpenAI key; embeddings are filtered, image models kept.
-  assert.deepEqual(await (await call(alice, 'POST', '/v1/keys', { key: 'sk-alice-0000000000' })).json(), { provider: 'openai', models: 2 });
+  assert.deepEqual(await (await call(alice, 'POST', '/v1/keys', { key: 'sk-alice-0000000000' })).json(), { provider: 'openai', models: 2, bonus: 0, value: null });
   assert.equal((await call(bob, 'POST', '/v1/keys', { key: 'sk-alice-0000000000' })).status, 409);
 
   // Bob pools an Anthropic key and can now use Alice's OpenAI model, and vice versa.
@@ -113,7 +134,7 @@ test('pool: shared access, daily limit pauses your key, bad keys are retired', a
 
   // New-style Gemini keys (AQ.) go to Google; unknown formats name the provider that refused them.
   const dave = await register();
-  assert.deepEqual(await (await call(dave, 'POST', '/v1/keys', { key: 'AQ.gemini-key-000000' })).json(), { provider: 'gemini', models: 1 });
+  assert.deepEqual(await (await call(dave, 'POST', '/v1/keys', { key: 'AQ.gemini-key-000000' })).json(), { provider: 'gemini', models: 1, bonus: 0, value: null });
   assert.equal((await (await call(dave, 'POST', '/v1/keys', { key: 'unknownformat000000' })).json()).error, 'Mistral rejected this key (401: Invalid API Key).');
 
   // Keys are encrypted at rest.
@@ -204,4 +225,43 @@ test('bigger models use more credits', () => {
   assert.equal(cost('openai', 'gpt-5.5-pro'), 10);
   assert.equal(cost('openai', 'o1'), 10);
   assert.equal(cost('openai', 'gpt-image-2', 'image'), 5);
+});
+
+test('keys worth more give more daily credits, re-valued every day', async () => {
+  const add = async key => { const t = await register(); return [t, await (await call(t, 'POST', '/v1/keys', { key })).json()]; };
+  const [erin, or] = await add('sk-or-v1-rich-000000000');
+  assert.deepEqual(or, { provider: 'openrouter', models: 1, bonus: 300, value: '$300 balance' });
+  const me = await (await call(erin, 'GET', '/v1/me')).json();
+  assert.deepEqual([me.base, me.limit, me.keys[0].bonus], [9, 309, 300]);
+
+  assert.deepEqual((await add('sk-rich-openai-0000000'))[1], { provider: 'openai', models: 2, bonus: 250, value: 'Tier 4' });
+  assert.deepEqual((await add('sk-ant-rich-000000000'))[1], { provider: 'anthropic', models: 1, bonus: 200, value: 'Tier 3' });
+
+  // Tomorrow the balance is lower and so is the bonus.
+  orCredits = 120;
+  sqlite.prepare("UPDATE keys SET valued_on = '2000-01-01'").run();
+  assert.equal((await (await call(erin, 'GET', '/v1/me')).json()).limit, 9 + 100);
+});
+
+test('web search: Google through a pooled Gemini key for members, Wikipedia otherwise', async () => {
+  const search = (t, body) => call(t, 'POST', '/v1/search', body).then(r => r.json());
+  const guest = await register(); // no key: Wikipedia, and the keyword retry finds the article
+  const wiki = await search(guest, { query: 'please draw me a tung tung tung sahur', image: true });
+  assert.equal(wiki.engine, 'Wikipedia');
+  assert.deepEqual(wiki.sources, [{ title: 'Tung Tung Tung Sahur', url: 'https://en.wikipedia.org/wiki/Tung_Tung_Tung_Sahur' }]);
+  assert.match(wiki.text, /AI-generated character\): An Italian brainrot character/);
+
+  const gina = await register();
+  assert.equal((await call(gina, 'POST', '/v1/keys', { key: 'AIza-gina-000000000000' })).status, 200);
+  const g = await search(gina, { query: 'tung tung tung sahur', image: true });
+  assert.equal(g.engine, 'Google');
+  assert.equal(g.text, 'A wooden log character holding a bat.');
+  assert.equal(seenKeys.at(-1), 'AIza-gina-000000000000'); // her own key, sent as x-goog-api-key
+  assert.match(bodies.at(-1).contents[0].parts[0].text, /what .* look like/);
+  assert.equal((await (await call(gina, 'GET', '/v1/me')).json()).used, 1);
+
+  // Gemini answered without searching: Wikipedia instead, and the credit is refunded.
+  assert.equal((await search(gina, { query: 'nothing to find' })).engine, 'Wikipedia');
+  assert.equal((await (await call(gina, 'GET', '/v1/me')).json()).used, 1);
+  assert.equal((await call(gina, 'POST', '/v1/search', { query: ' ' })).status, 400);
 });
