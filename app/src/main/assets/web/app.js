@@ -695,7 +695,11 @@ async function saveChat() {
 }
 
 const stripThinking = s => s.replace(/^\s*<think>[\s\S]*?(<\/think>|$)\s*/, '');
-const webBlock = (web, max) => web ? `\n\nWeb search results (${web.engine}) for the user's latest message. Use them when they help, and cite them like [1].\n\n${web.text.slice(0, max)}\n\n${web.sources.map((s, i) => `[${i + 1}] ${s.title}`).join('\n')}` : '';
+// Models only know the world up to their training: tell them today's date and hand them fresh web results.
+const today = () => new Date().toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
+const webBlock = (web, max) => web
+  ? `\n\nWaveFlow searched the web (${web.engine}) for the user's latest message. These results are newer than your training: when they are relevant, base your answer on them, prefer them over what you remember, and cite them like [1]. When they are not (a coding task, say), ignore them.\n\n${web.text.slice(0, max)}\n\n${web.sources.map((s, i) => `[${i + 1}] ${s.title}`).join('\n')}`
+  : '\n\nNo web search was done for this message. For recent events or facts you are unsure of, say you are not sure instead of guessing.';
 function buildHistory(m, web) {
   const msgs = chat.messages.filter(x => !x.error && !x.image && (x.content || x.files?.length)).map(x => ({
     role: x.role,
@@ -704,15 +708,16 @@ function buildHistory(m, web) {
       : stripThinking(x.content),
   }));
   if (msgs.at(-1)?.role === 'assistant' && !msgs.at(-1).content) msgs.pop();
-  // Keep the newest messages that fit the on-device context (≈3 chars per token, half the window).
+  const system = `${SYSTEM}\nToday is ${today()}.${webBlock(web, m.type === 'local' && !PC ? 3000 : 8000)}`;
+  // Keep the newest messages that fit the on-device context (≈3 chars per token, half the window, less the web results).
   if (m.type === 'local' || m.type === 'pc') {
-    let budget = (m.type === 'pc' ? 16384 : S.get('ctx', CTX)) * 1.5;
+    let budget = (m.type === 'pc' ? 16384 : S.get('ctx', CTX)) * 1.5 - (system.length - SYSTEM.length);
     let start = msgs.length;
     while (start > 0 && budget - msgs[start - 1].content.length > 0) budget -= msgs[--start].content.length;
     msgs.splice(0, Math.min(start, msgs.length - 1)); // always keep the newest message
     if (msgs.length > 1 && msgs[0].role === 'assistant') msgs.shift(); // templates expect a user turn first
   }
-  return [{ role: 'system', content: SYSTEM + webBlock(web, m.type === 'local' && !PC ? 1500 : 6000) }, ...msgs];
+  return [{ role: 'system', content: system }, ...msgs];
 }
 
 async function readLines(res, onLine) {

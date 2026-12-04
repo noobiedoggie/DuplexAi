@@ -625,7 +625,7 @@ export class PoolCore {
         const earlier = body.context ? `Earlier message, for context: """${String(body.context).slice(0, 300)}"""\n` : '';
         const prompt = body.image
           ? `Search the web to find out what the people, characters, places or things in this image request look like, then describe their appearance in English (image models follow it best), in under 120 words.\n${earlier}Request: """${query}"""`
-          : `Search the web and write a short factual brief (under 200 words) with what is needed to answer this message: names, numbers, dates, latest news. Write it in the language of the message.\n${earlier}Message: """${query}"""`;
+          : `Search the web, read the most useful pages, and write a factual brief (up to 400 words) with everything needed to answer this message well: key facts, names, numbers, dates, latest news, and the details an expert would mention. Write it in the language of the message.\n${earlier}Message: """${query}"""`;
         for (const k of order) {
           const e = engineOf(k);
           try {
